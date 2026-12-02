@@ -30,11 +30,13 @@ class AdminPostgresTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv("ADMIN_TEST_REDIS_URL"), "requires isolated Redis")
     def test_oobe_real_install_crash_recovery_and_directory_identity(self):
         from tempfile import TemporaryDirectory
+        from sqlalchemy.engine import make_url
         from app.setup import SetupInput
         from services.bootstrap import BootstrapService, BootstrapStore
         from utils.auth import verify_password
         with self.connection() as conn:
             conn.execute(text("DELETE FROM users"))
+            conn.execute(text("DELETE FROM articles"))
         with TemporaryDirectory() as directory, TemporaryDirectory() as other:
             store = self.bootstrap_store(directory)
             body = SetupInput(setup_code=store.state["setup_code"], username="first_admin",
@@ -57,6 +59,14 @@ class AdminPostgresTests(unittest.TestCase):
                 BootstrapService(alien).detect_existing()
             with self.assertRaises(LookupError):
                 BootstrapService(recovered).finish(body)
+            root = recovered.state["JWT_SECRET"]
+            installed_id = recovered.state["installation_id"]
+            cache = make_url(recovered.state["REDIS_URL"]).set(database="2").render_as_string(hide_password=False)
+            BootstrapService(recovered).replace_saved_connections(recovered.state["DATABASE_URL"], cache)
+            self.assertEqual(recovered.state["REDIS_URL"], cache)
+            self.assertEqual(recovered.state["JWT_SECRET"], root)
+            self.assertEqual(recovered.state["installation_id"], installed_id)
+            self.assertTrue(BootstrapService(recovered).detect_existing())
 
     @unittest.skipUnless(os.getenv("ADMIN_TEST_REDIS_URL"), "requires isolated Redis")
     def test_oobe_rollback_cannot_claim_another_installation(self):
@@ -65,6 +75,7 @@ class AdminPostgresTests(unittest.TestCase):
         from services.bootstrap import BootstrapService
         with self.connection() as conn:
             conn.execute(text("DELETE FROM users"))
+            conn.execute(text("DELETE FROM articles"))
         with TemporaryDirectory() as first_dir, TemporaryDirectory() as second_dir:
             first = self.bootstrap_store(first_dir)
             body = SetupInput(setup_code=first.state["setup_code"], username="admin_a", email="a@example.com", password="first-password-123")
@@ -79,6 +90,39 @@ class AdminPostgresTests(unittest.TestCase):
             BootstrapService(second).finish(body)
             with self.assertRaises(RuntimeError):
                 BootstrapService(first).detect_existing()
+
+    @unittest.skipUnless(os.getenv("ADMIN_TEST_REDIS_URL"), "requires isolated Redis")
+    def test_populated_legacy_database_cannot_be_claimed_by_setup(self):
+        from tempfile import TemporaryDirectory
+        from app.setup import SetupInput
+        from services.bootstrap import BootstrapService
+        with self.connection() as conn:
+            conn.execute(text("UPDATE users SET role=1 WHERE role=3"))
+        with TemporaryDirectory() as directory:
+            service = BootstrapService(self.bootstrap_store(directory))
+            with patch("services.bootstrap.migrate") as migrate:
+                with self.assertRaisesRegex(RuntimeError, "已有业务数据"):
+                    service.detect_existing()
+                body = SetupInput(setup_code=service.store.state["setup_code"], username="new_account",
+                                  email="new@example.com", password="new-test-password")
+                with self.assertRaisesRegex(LookupError, "已有业务数据"):
+                    service.finish(body)
+                migrate.assert_not_called()
+
+    def test_deployment_grant_preserves_password_and_audits_once(self):
+        from scripts.grant_admin import grant
+        with self.connection() as conn:
+            existing = conn.execute(text("SELECT username, password_hash FROM users WHERE id=1")).mappings().one()
+            conn.execute(text("UPDATE users SET role=1 WHERE id=1"))
+        with patch("scripts.grant_admin.get_db_connection", self.connection):
+            self.assertTrue(grant(existing["username"]))
+            self.assertFalse(grant(existing["username"]))
+        with self.connection() as conn:
+            user = conn.execute(text("SELECT role, password_hash FROM users WHERE id=1")).mappings().one()
+            self.assertEqual(user["role"], 3)
+            self.assertEqual(user["password_hash"], existing["password_hash"])
+            audit = conn.execute(text("SELECT actor_name FROM admin_audit_log WHERE action='deployment_admin_grant'")).scalar_one()
+            self.assertEqual(audit, "deployment-operator")
 
     def test_job_counts_actual_insert_conflicts_and_rollback(self):
         from services.article_services import ArticleService
@@ -109,6 +153,7 @@ class AdminPostgresTests(unittest.TestCase):
 
         with self.connection() as conn:
             conn.execute(text("DELETE FROM users"))
+            conn.execute(text("DELETE FROM articles"))
         url = make_url(os.environ["ADMIN_TEST_DATABASE_URL"]).update_query_dict({"options": "-csearch_path=" + self.schema})
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))

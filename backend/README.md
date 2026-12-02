@@ -119,31 +119,29 @@ RSC_POST_NAVIGATION_WAIT_MS=7000
 
 ## 本地依赖服务
 
-仓库提供了 PostgreSQL 和 Redis 的本地 compose 配置:
-
-```powershell
-cd backend
-docker compose up -d postgres redis
-```
-
-默认 compose 参数:
-
-- PostgreSQL: `paperpulse/paperpulse`, 端口 `5432`
-- Redis: 端口 `6379`
+配套 Compose 同时运行 PostgreSQL、Redis 和后端。数据库与 Redis 只在容器内网提供服务。
+直接在宿主机运行 Python 时，使用自己配置的本地 PostgreSQL 和 Redis。
 
 ## 启动方式
 
 ### 1. 推荐：使用docker compose
 
+复制 `.env.example` 为 `.env`，填写两个独立的随机数据服务密码。升级时保留原 JWT 根密钥、
+数据库角色密码和数据卷。将 `APP_VERSION` 设为仓库 `VERSION` 的值后，从当前源码构建。
+
 ```powershell
+$env:APP_VERSION = (Get-Content VERSION -Raw).Trim()
 cd backend
-docker compose up -d
+docker compose build backend
+docker compose up -d --no-build
 ```
 首次启动打开 `http://localhost:8000/setup`，从 `docker compose logs backend` 获取安装码。
-`.env` 为可选文件；Compose 需要支持可选 `env_file`（Docker Compose 2.24+）。
+Compose 需要支持可选 `env_file`（Docker Compose 2.24+）。密码和镜像参数可由部署环境变量提供，
+应用运行参数从 `.env`（或 `BACKEND_ENV_FILE` 指定的文件）读取。
 `paperpulse_appdata` 保存根密钥及启动配置，`paperpulse_media` 保存图片缓存。
-默认会拉取 `docker-compose.yml` 中配置的后端镜像；如需覆盖镜像版本，可设置 `BACKEND_IMAGE` 环境变量。
-本分支尚未发布新镜像；测试新增功能时需使用本地源码构建的镜像或直接运行源码。
+默认镜像名为 `paperpulse-backend:local`。使用预构建镜像时，在部署配置中设置 `BACKEND_IMAGE`，
+再运行 `docker compose pull backend` 和 `docker compose up -d --no-build`。
+沿用旧数据卷、配置 HTTPS 和分模块启用面板的步骤见 [管理面板生产接入](ADMIN_PANEL.md#生产接入)。
 项目 Dockerfile 已将 Patchright 与 Xvfb 配套：容器由 `xvfb-run` 提供虚拟显示，并以
 `BROWSER_HEADLESS=0` 启动 Chromium。这里的浏览器仍运行在没有物理屏幕的服务器中，
 但 Chromium 使用有头渲染路径。
@@ -158,7 +156,7 @@ python run.py
 默认行为:
 
 - 加载 `.env`
-- 加载持久化启动配置；新安装进入向导，完成后切换到正常应用
+- 已有环境根密钥的部署可直接启动；有持久化启动配置时使用该配置。新安装可通过向导初始化
 - 探测 PostgreSQL 连通性
 - 探测 Redis 连通性
 - 执行 `alembic upgrade head`
@@ -171,6 +169,7 @@ python run.py
 ```powershell
 python run.py --host 127.0.0.1 --port 9000
 python run.py --no-scheduler
+python run.py --setup
 ```
 
 默认地址:

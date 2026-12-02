@@ -60,7 +60,7 @@ class BootstrapStore:
             if os.path.exists(filename):
                 os.unlink(filename)
 
-    def prepare(self):
+    def prepare(self, persist: bool = True):
         if self.path.exists():
             try:
                 self.state = json.loads(self.path.read_text(encoding="utf-8"))
@@ -88,7 +88,8 @@ class BootstrapStore:
         self.state.setdefault("installation_id", secrets.token_hex(16))
         if not self.state.get("completed"):
             self.state.setdefault("setup_code", secrets.token_urlsafe(24))
-        self.save()
+        if persist:
+            self.save()
         self.apply()
 
     def apply(self):
@@ -121,23 +122,49 @@ def connection_engine(database_url: str):
         "options": options + " -c statement_timeout=60000 -c lock_timeout=10000"}, pool_size=1, max_overflow=0)
 
 
-def migrate(database_url: str):
+def migrate(conn):
     cfg = Config(str(BACKEND / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND / "db/alembic"))
     # 传连接给 Alembic，不临时改写进程环境，测试/失败也不会污染正常配置。
-    engine = connection_engine(database_url)
-    try:
-        with engine.begin() as conn:
-            cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "head")
-    finally:
-        engine.dispose()
+    cfg.attributes["connection"] = conn
+    command.upgrade(cfg, "head")
 
 
 def installation_complete(conn) -> bool:
     initialized = conn.execute(text("SELECT initialized_at FROM admin_installation WHERE id = 1")).scalar()
     has_admin = conn.execute(text("SELECT COUNT(*) FROM users WHERE role = 3")).scalar()
     return initialized is not None or has_admin > 0
+
+
+def has_business_data(conn) -> bool:
+    return bool(conn.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM users) OR EXISTS (SELECT 1 FROM articles)"
+    )).scalar())
+
+
+def inspect_database(database: str):
+    """先识别正在使用的库，避免把向导迁移执行到误填的业务数据库。"""
+    engine = connection_engine(database)
+    try:
+        with engine.connect() as conn:
+            tables = conn.execute(text("""SELECT to_regclass('users') IS NOT NULL AS users,
+                to_regclass('articles') IS NOT NULL AS articles,
+                to_regclass('admin_installation') IS NOT NULL AS installation""")).mappings().one()
+            marker = None
+            if tables["installation"]:
+                marker = conn.execute(text("""SELECT installation_id, root_fingerprint
+                    FROM admin_installation WHERE id = 1 AND initialized_at IS NOT NULL""")).mappings().first()
+            has_users = False
+            has_admin = False
+            if tables["users"]:
+                has_users = conn.execute(text("SELECT EXISTS (SELECT 1 FROM users)")).scalar()
+                has_admin = conn.execute(text("SELECT EXISTS (SELECT 1 FROM users WHERE role = 3)")).scalar()
+            has_articles = False
+            if tables["articles"]:
+                has_articles = conn.execute(text("SELECT EXISTS (SELECT 1 FROM articles)")).scalar()
+            return marker, bool(has_users or has_articles), bool(has_admin)
+    finally:
+        engine.dispose()
 
 
 def root_fingerprint(store) -> str:
@@ -181,22 +208,49 @@ class BootstrapService:
             if client is not None:
                 client.close()
 
+    def replace_saved_connections(self, database: str, cache: str):
+        if not self.store.state.get("completed"):
+            raise ValueError("此启动目录尚未完成安装")
+        validate_connections(database, cache)
+        self.probe(database, cache)
+        engine = connection_engine(database)
+        try:
+            with engine.connect() as conn:
+                marker = conn.execute(text("""SELECT installation_id, root_fingerprint
+                    FROM admin_installation WHERE id = 1 AND initialized_at IS NOT NULL""")).mappings().first()
+                if marker is None or marker["installation_id"] != self.store.state["installation_id"]:
+                    raise ValueError("新地址必须指向同一套已安装的数据库")
+                if marker["root_fingerprint"] != root_fingerprint(self.store):
+                    raise ValueError("数据库与当前根密钥不匹配")
+        finally:
+            engine.dispose()
+        # 已验证安装身份与根密钥；只更新连接，保留其他启动状态。
+        self.store.state.update(DATABASE_URL=database, REDIS_URL=cache)
+        self.store.save()
+
     def finish(self, body):
         # 串行完成探测、迁移与建号；数据库行锁还会防止不同数据目录重复初始化。
         with self.lock:
             self.authorize(body.setup_code.get_secret_value())
             database, cache = self.connections(body)
             self.probe(database, cache)
-            migrate(database)
-            self.store.state.update(DATABASE_URL=database, REDIS_URL=cache)
-            # 先持久化根密钥/连接。即使建号后进程意外退出，下次也能识别已完成安装。
-            self.store.save()
+            marker, occupied, _ = inspect_database(database)
+            if marker is not None:
+                raise LookupError("此数据库已完成初始化，请恢复原启动配置并登录")
+            if occupied:
+                raise LookupError("此数据库已有业务数据，请保留原启动配置并在服务器授权已有账号")
             engine = connection_engine(database)
             try:
                 with engine.begin() as conn:
+                    migrate(conn)
                     conn.execute(text("SELECT id FROM admin_installation WHERE id = 1 FOR UPDATE"))
                     if installation_complete(conn):
                         raise LookupError("此数据库已完成初始化，请恢复原启动配置并登录")
+                    if has_business_data(conn):
+                        raise LookupError("此数据库已有业务数据，请保留原启动配置并在服务器授权已有账号")
+                    # 可安装后才保存连接，且早于建号提交，以便断电重启后识别本次安装。
+                    self.store.state.update(DATABASE_URL=database, REDIS_URL=cache)
+                    self.store.save()
                     password_hash = hash_password(body.password.get_secret_value())
                     actor = conn.execute(text("""INSERT INTO users (username, email, password_hash, role)
                         VALUES (:username, :email, :password, 3) RETURNING id"""),
@@ -221,12 +275,22 @@ class BootstrapService:
             return False
         validate_connections(database, cache)
         self.probe(database, cache)
-        migrate(database)
+        marker, occupied, has_admin = inspect_database(database)
+        if marker is not None:
+            if marker["installation_id"] != self.store.state["installation_id"] or marker["root_fingerprint"] != root_fingerprint(self.store):
+                raise RuntimeError("数据库与当前安装目录不匹配，请恢复对应的启动配置")
+        elif self.store.state.get("completed"):
+            raise RuntimeError("已安装部署的数据库缺少安装记录，请检查数据卷和连接；不会重新开放安装")
+        elif occupied and not (has_admin and not self.store.state.get("generated_secret")):
+            raise RuntimeError("检测到已有业务数据，请恢复原启动配置；不会开放首次安装")
         engine = connection_engine(database)
         try:
             with engine.begin() as conn:
+                migrate(conn)
                 marker = conn.execute(text("SELECT * FROM admin_installation WHERE id = 1 FOR UPDATE")).mappings().one()
                 installed = installation_complete(conn)
+                if not installed and has_business_data(conn):
+                    raise RuntimeError("检测到已有业务数据，请恢复原启动配置；不会开放首次安装")
                 if installed:
                     if marker["installation_id"]:
                         if marker["installation_id"] != self.store.state["installation_id"] or marker["root_fingerprint"] != root_fingerprint(self.store):

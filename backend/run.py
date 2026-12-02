@@ -271,7 +271,8 @@ def run_with_setup(args, data_dir):
     from services.bootstrap import BootstrapService, BootstrapStore
     store = BootstrapStore(data_dir)
     with store.process_lock():
-        store.prepare()
+        # 先识别数据库。误把遗失根密钥的旧部署当成新安装时，不保存新生成的密钥。
+        store.prepare(persist=False)
         service = BootstrapService(store)
         try:
             installed = service.detect_existing()
@@ -281,6 +282,7 @@ def run_with_setup(args, data_dir):
                 raise
             installed = False
         if not installed:
+            store.save()
             from app.setup import create_setup_app
             config = uvicorn.Config(app=None, host=args.host, port=args.port, log_config=build_uvicorn_log_config())
             server = uvicorn.Server(config)

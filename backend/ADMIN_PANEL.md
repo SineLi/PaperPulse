@@ -2,9 +2,8 @@
 
 ## 第一版开发交接
 
-后续开发以 `feature/admin-panel` 当前工作区为基线。HEAD 为 `1cf1b91`，与本机记录的
-`PaperPulse/develop` 一致。这次面板改动仍在工作区，包含未纳入跟踪的新源码和迁移。
-本地 `develop`（`21fab1b`）是这个 HEAD 的祖先，落后 12 个提交。
+第一版以 `1cf1b91`（接入时本机记录的 `PaperPulse/develop`）为基线，保存在
+`feature/admin-panel` 的本地提交 `72638e5`。本地 `develop`（`21fab1b`）落后该基线 12 个提交。
 
 ### 已有功能
 
@@ -49,9 +48,97 @@ PostgreSQL、Redis 集成测试，覆盖首次安装、同端口切换及重启�
 
 ### 后续事项
 
-- **部署前**收紧 Compose 的 PostgreSQL 和 Redis 端口及默认凭据，构建包含本分支的镜像，并验证 HTTPS 反代下的安装、登录和保存。
-- **LLM 异常恢复**补齐取消或过期批次的部分结果领取，以及旧密钥撤销时带审计的批次恢复。
 - **日常运维**可后续加入任务和审计分页、日期与状态筛选、长表单字段级报错。
+
+## 生产接入
+
+### 现有部署
+
+1. 在切换窗口前备份 PostgreSQL 和已使用的启动数据目录。保留原 Compose 项目名、数据库卷、图片卷和 JWT 根密钥。
+   为 Compose 设置 `PAPERPULSE_POSTGRES_PASSWORD` 和 `PAPERPULSE_REDIS_PASSWORD`。
+   已有 PostgreSQL 卷的账号密码由数据库角色决定，更改 Compose 配置不会修改角色密码。
+   检查旧的 `.env` 是否包含原先被 Compose 忽略的连接地址。由 Compose 生成地址时删去旧值，
+   保留自定义地址时在 `DATABASE_URL` 和 `REDIS_URL` 中填写完整连接，密码部分按 URL 编码。
+2. 源码发布运行 `docker compose build backend`，使用已构建镜像时设置 `BACKEND_IMAGE` 并先拉取对应镜像。
+   用 `docker compose config --quiet` 校验配置，然后在切换窗口运行 `docker compose up -d --no-build`。
+   本次更新涉及 Redis 认证和网络，首次切换需要让 Compose 更新整组服务。若原实例已有
+   `bootstrap.json`，先按下方步骤更新持久化连接。原有数据卷继续使用。
+3. 首次以 `ADMIN_PANEL_ENABLED=0` 启动，确认 `GET /status`、普通 App 登录、期刊及文章接口、定时任务可用。
+   只有通过反代提供公网访问时，才将原公开端口切换到默认回环绑定。先确认原业务域名能够访问新端口。
+   启动检查仍要求 PostgreSQL、Redis 和 Alembic 迁移成功。旧镜像可能无法识别新 Alembic 版本，
+   恢复旧版本前同时准备数据库和启动目录备份。
+4. 沿用环境连接的旧部署没有管理员时，可在服务器执行
+   `docker compose exec backend python -m scripts.grant_admin 已验证的现有用户名`。
+   本地直接运行时从 `backend` 执行 `python -m scripts.grant_admin 已验证的现有用户名`。
+   授权会写入审计，封禁账号无法通过此命令提升。
+
+此前经首次向导安装的实例会优先读取持久化连接。新增 Redis 密码或修改数据库密码时，
+先停机并备份，在原 Compose 项目中执行以下命令。更新工具会探测新连接并核对数据库里的安装身份与根密钥。
+
+```powershell
+docker compose stop backend
+docker compose up -d --no-build --wait postgres redis
+docker compose run --rm --no-deps backend python -m scripts.update_bootstrap_connections
+docker compose up -d --no-build
+```
+
+### HTTPS 与逐步开放
+
+后端默认发布于宿主机 `127.0.0.1:8000`，数据库和 Redis 只在 Compose 内网。
+需要让同机反代访问时保留此绑定。配置反代覆盖转发头并保留原始 Host 及端口。以下片段用于
+Nginx 的 TLS 虚拟主机。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    client_max_body_size 10m;
+}
+```
+
+将 `FORWARDED_ALLOW_IPS` 设为 Uvicorn 实际看到的可信代理 IP 或专用网段。容器内看到的
+宿主机地址可能是 Docker 网关。用浏览器确认登录 Cookie 带 `Secure`，并在 HTTPS 下完成
+登录和同源保存。新安装使用 `/setup`，可通过服务器日志读取安装码，完成后该路径返回 404。
+
+启用 `ADMIN_PANEL_ENABLED=1` 后，按下列顺序为 `ADMIN_WRITE_MODULES` 累加模块。修改启动配置后
+执行 `docker compose up -d --no-deps --force-recreate backend`。每次放开一个模块后，
+确认其 API、对应页面和审计，再开放下一项。
+Compose 从 `backend/.env` 或 `BACKEND_ENV_FILE` 指定的文件读取这些应用设置及代理地址。
+
+| 阶段 | 新增配置 | 验收 |
+| --- | --- | --- |
+| 只读 | `ADMIN_WRITE_MODULES=` | 管理员可登录，能查询近期状态、期刊、文章、图片缓存、用户和任务，写请求返回 409 |
+| 期刊 | `journals` | 新增、编辑和删除测试期刊，验证 CSV 预览、确认和审计 |
+| 采集 | `crawler` | 受控期刊手动抓取，确认暂停等待当前步骤收尾，恢复后核对下一轮图片、摘要和文章记录 |
+| 用户 | `users` | 调整专用测试账号角色或封禁，核对原客户端权限及审计 |
+| 摘要 | `llm` | 验证配置保存、新旧批次的连接隔离及部分输出，确认后才使用批次重新排队 |
+| 邮件 | `mail` | 配置受控 SMTP，先用面板认证检查，再用测试账号验证 App 验证码发送 |
+
+### 故障隔离与回退
+
+- 面板使用独立的路由、模板和静态文件入口。加载或请求失败时管理路径返回 503，业务健康检查继续响应。
+  同时仅接收四条管理请求，JSON 请求限 1 MiB，CSV 限 10 MiB。管理请求使用独立的两连接数据库池。
+  业务和面板共用一个容器、进程和数据库，健康探针使用 `/status`。
+- 任务记录不可用时采集继续。运行配置短时读取失败时，业务使用当前进程最后确认的快照。
+  冷启动无法确认 LLM、SMTP 或 Elsevier 目的地时暂停相应外部调用。部署人员显式配置
+  `ADMIN_CONFIG_FALLBACK_TO_ENV=1` 后允许回退环境值。
+- 调度启动时恢复已保存的暂停状态。冷启动读不到控制表时按内存初始值运行，
+  之后在任务准入时最多每 30 秒尝试一次恢复。状态页读成功也会恢复，运行时已生效的暂停保留在内存。
+- 可移除有问题的写入模块，或设置 `ADMIN_PANEL_ENABLED=0` 关闭入口后重建后端容器。
+  已提交配置、封禁、期刊规则和暂停状态继续生效。需要撤销时执行对应恢复操作。
+- 当前自动 LLM 重试没有退避或次数限制。供应商已不可用的旧批次，确认业务允许重提后再重新排队。
+
+### 本地演练
+
+- 隔离 Compose 验证了 HTTPS 首次安装、同源校验和 Secure Cookie。按顺序启用五个写入模块，
+  每次检查普通客户端登录、期刊和文章请求，关闭面板再复测业务接口。
+- 使用旧版 Alembic 基线和普通账号验证升级。面板关闭时业务照常启动，定时任务完成首轮运行，
+  通过服务器命令授权账号后可登录只读面板并查询授权审计。
+- 在已安装实例演练启用新 Redis 密码，停机更新启动目录后正常登录，安装身份和根密钥保持一致。
+  同一个镜像注入面板加载故障时，管理入口返回 503，业务健康接口返回 200。
+- 摘要和邮件连接使用可控测试数据，演练中未连接真实供应商。真实提供方验收在目标部署中执行。
 
 以下为各阶段的实施和验收记录。当前启动方式和功能范围见本节及 [首次配置与近期任务](INITIAL_SETUP.md)。
 
