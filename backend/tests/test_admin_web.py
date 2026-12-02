@@ -217,6 +217,37 @@ class AdminWebTests(AdminDatabaseTestCase):
                 response = self.client.get("/admin/image-cache?q=missing")
                 self.assertIn("没有符合条件的图片缓存记录", response.text)
 
+    def test_article_detail_separates_identifiers_and_checks_local_image_state(self):
+        self.login()
+        with TemporaryDirectory() as directory:
+            images = ImageService(media_root=directory)
+            with patch("app.routers.admin_web.image_cache", AdminCacheService(images)):
+                path = "/admin/articles/10"
+                page = self.client.get(path).text
+                self.assertIn("<dt>ID</dt><dd>10</dd>", page)
+                self.assertIn("<dt>DOI</dt><dd>", page)
+                self.assertIn("无图片", page)
+
+                cases = [("pending", "待回填"), ("failed", "缓存失败"),
+                         (None, "缓存状态未知"), ("cached", "缓存文件缺失")]
+                for status, label in cases:
+                    with self.subTest(status=status):
+                        with self.connection() as conn:
+                            conn.execute(text("""UPDATE articles SET graphical_abstract = 'https://example.invalid/image',
+                                ga_cache_status = :status WHERE id = 10"""), {"status": status})
+                        page = self.client.get(path).text
+                        self.assertIn(label, page)
+                        self.assertNotIn("查看本地图片", page)
+
+                image_path = images.get_image_path(10, ensure_parent=True)
+                image_path.touch()
+                self.assertIn("缓存文件为空", self.client.get(path).text)
+                image_path.write_bytes(b"local fixture")
+                page = self.client.get(path).text
+                self.assertIn("已缓存", page)
+                self.assertIn("查看本地图片", page)
+                self.assertIn(images.build_public_url(10), page)
+
     def test_new_cookie_writes_require_csrf(self):
         self.login()
         cases = [

@@ -23,6 +23,13 @@ ARTICLE_COLUMNS = """
         ELSE 'submitted'
     END AS summary_state
 """
+# 图片监视与文章详情共用分类，避免空图片源在两个页面被标成不同状态。
+CACHE_STATE = """CASE
+    WHEN a.graphical_abstract IS NULL OR TRIM(a.graphical_abstract) = '' THEN 'no_source'
+    WHEN a.ga_cache_status = 'cached' THEN 'cached'
+    WHEN a.ga_cache_status = 'pending' THEN 'pending'
+    WHEN a.ga_cache_status = 'failed' THEN 'failed'
+    ELSE 'unknown' END"""
 
 
 def escape_search(value: str) -> str:
@@ -193,7 +200,8 @@ class AdminRepository:
                 text("SELECT " + ARTICLE_COLUMNS + """,
                     a.link, a.authors, a.abstract, a.editor_summary,
                     a.structured_abstract, a.llm_summary, a.graphical_abstract,
-                    a.created_at, a.processed_at
+                    a.created_at, a.processed_at,
+                """ + CACHE_STATE + """ AS cache_state
                     FROM articles a LEFT JOIN journals j ON a.journal_id = j.id
                     WHERE a.id = :id
                 """), {"id": article_id},

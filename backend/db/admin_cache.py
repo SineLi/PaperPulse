@@ -2,16 +2,8 @@
 
 from sqlalchemy import text
 
-from db.admin_repository import escape_search
+from db.admin_repository import CACHE_STATE, escape_search
 from db.database import get_db_connection
-
-
-CACHE_STATE = """CASE
-    WHEN a.graphical_abstract IS NULL OR TRIM(a.graphical_abstract) = '' THEN 'no_source'
-    WHEN a.ga_cache_status = 'cached' THEN 'cached'
-    WHEN a.ga_cache_status = 'pending' THEN 'pending'
-    WHEN a.ga_cache_status = 'failed' THEN 'failed'
-    ELSE 'unknown' END"""
 
 
 class AdminCacheRepository:

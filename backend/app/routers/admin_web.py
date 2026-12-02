@@ -270,6 +270,8 @@ def article_page(request: Request, article_id: int = Path(ge=1, le=2147483647), 
     article = service.get_article(article_id)
     if article is None:
         raise HTTPException(status_code=404, detail="Article not found")
+    # 只检查本文的本地文件，不下载图片。文件缺失时不能仅凭数据库标记显示已缓存。
+    image_cache.inspect_file(article)
     # 抓取到的文章地址是外部数据，只把 HTTP(S) 地址渲染为可点击链接。
     safe_link = None
     try:
