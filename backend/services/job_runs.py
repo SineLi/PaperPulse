@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from uuid import uuid4
 
 from db.job_runs import JobRunRepository
+from db.database import use_management_pool
 
 logger = logging.getLogger(__name__)
 _current_run = ContextVar("current_job_run", default=None)
@@ -44,7 +45,8 @@ class record_job:
         # 独立离线工具及不连接数据库的单元测试仍可运行。
         if os.getenv("DATABASE_URL"):
             try:
-                self.repository.start(self.id, self.kind, self.source)
+                with use_management_pool():
+                    self.repository.start(self.id, self.kind, self.source)
                 self.persisted = True
             except Exception:
                 logger.error("event=job_record_start_failed kind=%s", self.kind)
@@ -63,7 +65,8 @@ class record_job:
             self.message = "部分项目失败、受阻或未完成，请检查计数和后续重试"
         try:
             if self.persisted:
-                self.repository.finish(self.id, self.state, self.metrics, self.message)
+                with use_management_pool():
+                    self.repository.finish(self.id, self.state, self.metrics, self.message)
         except Exception:
             logger.error("event=job_record_finish_failed kind=%s", self.kind)
         finally:

@@ -10,7 +10,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from utils.logging_utils import configure_logging, log_event
 from services.job_runs import record_job
-from services.scheduler_control import admission_lock, pause_requested
+from services.scheduler_control import admission_lock, pause_requested, restore_scheduler_control
 
 logger = logging.getLogger(__name__)
 STEP_WARN_AFTER_SECS = 5 * 60
@@ -22,6 +22,7 @@ _scheduler_instance = None
 
 
 def reserve_manual_fetch() -> bool:
+    restore_scheduler_control(retry_only=True)
     with admission_lock:
         if pause_requested():
             return False
@@ -59,6 +60,7 @@ def runtime_status() -> dict:
 
 def may_start_step() -> bool:
     # 暂停和新步骤准入串行；已准入的步骤安全收尾，之后的步骤不再启动。
+    restore_scheduler_control(retry_only=True)
     with admission_lock:
         return not pause_requested()
 
@@ -269,6 +271,7 @@ def start_blocking_scheduler():
     """Start as a standalone blocking process (original behaviour)."""
     # 自定义 Handler 实现每条日志必刷新
     configure_logging(logfile="scheduler.log", force=True)
+    restore_scheduler_control()
 
     cycle_job()  # 先运行一次
 

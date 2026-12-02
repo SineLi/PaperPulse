@@ -12,6 +12,7 @@ from app.schemas.operational_settings import MailValues, CrawlerValues
 from db.runtime_settings import RuntimeSettingsRepository
 from services.admin_work import exclusive_admin_work
 from services.runtime_settings import secret_cipher
+from services.settings_snapshot import business_overrides, remember_business_overrides
 
 logger = logging.getLogger(__name__)
 MAIL_ENV = {"server": "SMTP_SERVER", "port": "SMTP_PORT", "username": "SMTP_USERNAME",
@@ -55,32 +56,48 @@ def environment_values(name: str, overrides: dict | None = None) -> dict:
         return model.model_validate(values).model_dump()
 
 
+def mail_destination(values: dict):
+    return values["server"].lower(), values["port"], values["security"], values["username"]
+
+
+def environment_secret(name: str, values: dict):
+    if name == "mail" and mail_destination(values) != mail_destination(environment_values("mail")):
+        return None
+    return os.getenv(SECRET_FIELDS[name][1]) or None
+
+
 class OperationalSettingsService:
     def __init__(self):
         self.repository = RuntimeSettingsRepository()
 
     def public_view(self, name: str) -> dict:
-        field, variable = SECRET_FIELDS[name]
+        field, _ = SECRET_FIELDS[name]
         record = self.repository.read(name)
         values = record["values"]
         result = environment_values(name, values)
         source = "missing"
         if values.get("encrypted_" + field):
             source = "database"
-        elif os.getenv(variable):
+        elif environment_secret(name, result):
             source = "environment"
         result.update(revision=record["revision"], source="database" if values else "environment",
                       secret_source=source, has_secret=source != "missing")
         return result
 
     def effective(self, name: str, include_secret: bool = True) -> dict:
-        field, variable = SECRET_FIELDS[name]
-        record = self.repository.read(name)
-        values = record["values"]
+        values = self.repository.read(name)["values"]
+        return self.resolve(name, values, include_secret)
+
+    def for_worker(self, name: str, include_secret: bool = True) -> dict:
+        values = business_overrides(self.repository, name, require_known_destination=name == "mail" or include_secret)
+        return self.resolve(name, values, include_secret)
+
+    def resolve(self, name: str, values: dict, include_secret: bool) -> dict:
+        field, _ = SECRET_FIELDS[name]
         result = environment_values(name, values)
         if not include_secret:
             return result
-        result[field] = os.getenv(variable) or None
+        result[field] = environment_secret(name, result)
         encrypted = values.get("encrypted_" + field)
         if encrypted:
             try:
@@ -96,7 +113,7 @@ class OperationalSettingsService:
         return self.save_values(name, actor, body)
 
     def save_values(self, name: str, actor: dict, body) -> dict:
-        field, variable = SECRET_FIELDS[name]
+        field, _ = SECRET_FIELDS[name]
         old = self.repository.read(name)["values"]
         values = body.model_dump(exclude={"expected_revision", field, "clear_" + field})
         secret = getattr(body, field)
@@ -108,9 +125,15 @@ class OperationalSettingsService:
             encrypted = secret_cipher().encrypt(secret.get_secret_value().encode()).decode()
         elif clear:
             encrypted = None
+        elif encrypted and name == "mail":
+            old_destination = mail_destination(environment_values("mail", old))
+            new_destination = mail_destination(values)
+            if new_destination != old_destination:
+                raise ValueError("更换邮件服务或账号时，请填写新密钥或明确清除原密钥")
         if encrypted:
             values["encrypted_" + field] = encrypted
-        self.repository.save(actor, values, body.expected_revision, False, name=name)
+        revision = self.repository.save(actor, values, body.expected_revision, False, name=name)
+        remember_business_overrides(name, revision, values)
         return self.public_view(name)
 
     def reset(self, name: str, actor: dict, revision: int) -> dict:
@@ -120,7 +143,8 @@ class OperationalSettingsService:
         return self.reset_values(name, actor, revision)
 
     def reset_values(self, name: str, actor: dict, revision: int) -> dict:
-        self.repository.save(actor, {}, revision, False, reset=True, name=name)
+        new_revision = self.repository.save(actor, {}, revision, False, reset=True, name=name)
+        remember_business_overrides(name, new_revision, {})
         return self.public_view(name)
 
     def test_mail_connection(self) -> dict:
@@ -141,7 +165,7 @@ def crawler_settings(include_secret: bool = False) -> dict:
         # 只有 Elsevier 抓取器需要解密该密钥；普通抓取和图片任务不受坏密文影响。
         if include_secret and "elsevier_key" not in snapshot:
             if os.getenv("DATABASE_URL"):
-                snapshot["elsevier_key"] = OperationalSettingsService().effective("crawler")["elsevier_key"]
+                snapshot["elsevier_key"] = OperationalSettingsService().for_worker("crawler")["elsevier_key"]
             else:
                 snapshot["elsevier_key"] = os.getenv("Elsevier_KEY") or None
         result = dict(snapshot)
@@ -154,7 +178,7 @@ def crawler_settings(include_secret: bool = False) -> dict:
         if include_secret:
             result["elsevier_key"] = os.getenv("Elsevier_KEY") or None
         return result
-    return OperationalSettingsService().effective("crawler", include_secret=include_secret)
+    return OperationalSettingsService().for_worker("crawler", include_secret=include_secret)
 
 
 @contextmanager

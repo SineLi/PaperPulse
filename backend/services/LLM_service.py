@@ -153,11 +153,17 @@ PROMPT = textwrap.dedent("""\
 class LLMService:
     def __init__(self, config=None):
         self.reload_config = config is None
-        self.config = RuntimeSettingsService().effective() if config is None else config
+        self.config = config
+        if self.reload_config:
+            try:
+                self.config = RuntimeSettingsService().for_worker()
+            except RuntimeError:
+                # 新密钥的密文有误时，已固定原密钥的批次仍可领取结果。
+                logger.error("event=llm_current_config_unavailable")
         self.repo = ArticleRepository()
 
     def api_client(self, config):
-        if not config.get("api_key"):
+        if not config or not config.get("api_key"):
             raise RuntimeError("LLM API key is not configured")
         return OpenAI(api_key=config["api_key"], base_url=config["base_url"],
                       timeout=config["http_timeout_secs"], max_retries=0)
@@ -166,7 +172,7 @@ class LLMService:
         """执行一次完整的提交周期"""
         # 保存不打断在途请求；下一次提交重新读取配置。
         if getattr(self, "reload_config", False):
-            self.config = RuntimeSettingsService().effective()
+            self.config = RuntimeSettingsService().for_worker()
         # 停止新提交时仍允许 run_update_cycle 领取既有批次结果。
         if not self.config["enabled"]:
             log_event(logger, logging.INFO, "llm_submission_disabled")
@@ -299,12 +305,15 @@ class LLMService:
         if record is not None:
             config = decrypt_connection(record["encrypted_connection"])
             remote_id = record["remote_batch_id"]
+        elif batch_id.startswith("local-"):
+            raise RuntimeError("Missing stored LLM batch connection")
         with self.api_client(config) as client:
             batch = client.batches.retrieve(remote_id)
             known = ("validating", "failed", "in_progress", "finalizing", "completed", "expired", "cancelling", "cancelled")
             status = batch.status if batch.status in known else "unknown"
             batch_status(remote_id, status)
-            if status == "completed" and batch.output_file_id:
+            # 取消或过期时，供应商也可能保留已经完成的部分结果。
+            if status in ("completed", "expired", "cancelled") and batch.output_file_id:
                 return status, client.files.content(batch.output_file_id).text
         return status, None
 

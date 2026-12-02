@@ -252,6 +252,8 @@ def run_application(args):
     init_db()
     configure_logging(force=True)
     recover_admin_runs()
+    from services.scheduler_control import restore_scheduler_control
+    restore_scheduler_control()
     bg_scheduler = None
     if not args.no_scheduler:
         from scheduler import start_background_scheduler

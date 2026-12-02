@@ -53,7 +53,8 @@ class RuntimeSettingsTests(AdminDatabaseTestCase):
         self.service.save(self.actor, self.body())
         self.service.save(self.actor, self.body(expected_revision=1, api_key=""))
         self.assertEqual(self.service.effective()["api_key"], "key-private-new")
-        self.service.save(self.actor, self.body(expected_revision=2, api_key=None, clear_api_key=True))
+        self.service.save(self.actor, self.body(expected_revision=2, api_key=None, clear_api_key=True,
+                                                base_url="https://environment.example/v1"))
         self.assertEqual(self.service.effective()["api_key"], "env-key-private")
         result = self.service.reset(self.actor, 3)
         self.assertEqual(result["source"], "environment")

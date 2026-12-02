@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 def mail_settings() -> dict:
     if os.getenv("DATABASE_URL"):
-        return OperationalSettingsService().effective("mail")
+        return OperationalSettingsService().for_worker("mail")
     config = environment_values("mail")
     config["password"] = os.getenv("SMTP_KEY") or None
     return config

@@ -4,6 +4,7 @@ import logging
 from uuid import uuid4
 
 from db.admin_operations import AdminOperationsRepository
+from db.database import use_management_pool
 from services.admin_service import AdminService
 from utils.fetcher_registry import FETCHER_REGISTRY
 from services.job_runs import record_job
@@ -67,19 +68,24 @@ class AdminOperationsService:
     def execute_fetch(self, run_id: str, journal_ids: list[int]) -> None:
         import scheduler
         try:
-            self.repository.set_fetch_state(run_id, "running")
-            with record_job("article_fetch", source="manual"):
+            self.try_fetch_state(run_id, "running")
+            # 后台采集走业务池；面板状态和指标的失败不阻断已经批准的工作。
+            with use_management_pool(False), record_job("article_fetch", source="manual"):
                 scheduler.run_enabled_fetchers(journal_timeout_secs=600, journal_ids=journal_ids)
             # 抓取器内部会记录单篇/单刊失败，finished 只表示本轮函数执行结束。
-            self.repository.set_fetch_state(run_id, "finished")
+            self.try_fetch_state(run_id, "finished")
         except Exception:
             logger.exception("event=admin_manual_fetch_failed run_id=%s", run_id)
-            try:
-                self.repository.set_fetch_state(run_id, "failed", "执行失败，请检查服务端日志")
-            except Exception:
-                logger.exception("event=admin_fetch_status_save_failed run_id=%s", run_id)
+            self.try_fetch_state(run_id, "failed", "执行失败，请检查服务端日志")
         finally:
             scheduler.release_manual_fetch()
+
+    def try_fetch_state(self, run_id, state, message=None):
+        try:
+            with use_management_pool():
+                self.repository.set_fetch_state(run_id, state, message)
+        except Exception:
+            logger.error("event=admin_fetch_status_save_failed run_id=%s state=%s", run_id, state)
 
     def _validated_ids(self, journal_ids: list[int]) -> list[int]:
         if not journal_ids or len(journal_ids) > 100:

@@ -113,6 +113,32 @@ class LLMSwitchingTests(AdminDatabaseTestCase):
         self.assertEqual(run.metrics["batches_failed"], 1)
         self.assertEqual(run.state, "partial")
 
+    def test_expired_and_cancelled_return_partial_output_using_pinned_connection(self):
+        reference = self.repo.mark_articles_as_submitted([11], "old-remote", self.old)
+        self.change()
+        worker = LLMService()
+        worker.api_client = MagicMock()
+        client = worker.api_client.return_value.__enter__.return_value
+        client.files.content.return_value.text = "output"
+        for status in ("expired", "cancelled"):
+            with self.subTest(status=status):
+                client.batches.retrieve.return_value = SimpleNamespace(status=status, output_file_id="result-file")
+                self.assertEqual(worker._fetch_results_from_api(reference), (status, "output"))
+                self.assertEqual(worker.api_client.call_args.args[0]["api_key"], "old-private-key")
+                client.files.content.assert_called_with("result-file")
+
+    def test_changing_origin_cannot_reuse_environment_or_saved_api_key(self):
+        alternate = LLMSettingsWrite(expected_revision=0, base_url="https://other.example.invalid/v1", model="test")
+        self.settings.save(self.actor, alternate)
+        self.assertIsNone(self.settings.effective()["api_key"])
+        self.change(revision=1)
+        alternate.expected_revision = 2
+        with self.assertRaisesRegex(ValueError, "新密钥"):
+            self.settings.save(self.actor, alternate)
+        alternate.clear_api_key = True
+        self.settings.save(self.actor, alternate)
+        self.assertIsNone(self.settings.effective()["api_key"])
+
     def test_invalid_result_lines_are_not_saved_as_successful_summaries(self):
         worker = LLMService(config=self.old)
         self.assertEqual(worker._parse_results('{"custom_id":"11","error":{}}\ninvalid-json'), [])

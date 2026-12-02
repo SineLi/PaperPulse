@@ -4,11 +4,13 @@ import base64
 import hashlib
 import logging
 import os
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from db.runtime_settings import RuntimeSettingsRepository
 from services.llm_connections import encrypt_connection
+from services.settings_snapshot import business_overrides, remember_business_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -51,13 +53,33 @@ def llm_environment_defaults(overrides: dict | None = None) -> dict:
     return result
 
 
+def llm_origin(url: str):
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname or parts.scheme not in ("http", "https"):
+        return None
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, port
+
+
+def llm_environment_key(base_url: str):
+    destination = llm_origin(base_url)
+    if destination is None or destination != llm_origin(llm_environment_defaults()["base_url"]):
+        return None
+    return os.getenv("LM_API_KEY") or None
+
+
 class RuntimeSettingsService:
     def __init__(self):
         self.repository = RuntimeSettingsRepository()
 
     def connection_for_values(self, values: dict) -> dict:
         result = llm_environment_defaults(values)
-        result["api_key"] = os.getenv("LM_API_KEY") or None
+        result["api_key"] = llm_environment_key(result["base_url"])
         encrypted = values.get("encrypted_api_key")
         if encrypted:
             try:
@@ -69,6 +91,10 @@ class RuntimeSettingsService:
     def effective(self) -> dict:
         return self.connection_for_values(self.repository.read()["values"])
 
+    def for_worker(self) -> dict:
+        values = business_overrides(self.repository, "llm", require_known_destination=True)
+        return self.connection_for_values(values)
+
     def legacy_connection(self, values: dict) -> str:
         return encrypt_connection(self.connection_for_values(values))
 
@@ -79,7 +105,7 @@ class RuntimeSettingsService:
         source = "missing"
         if values.get("encrypted_api_key"):
             source = "database"
-        elif os.getenv("LM_API_KEY"):
+        elif llm_environment_key(result["base_url"]):
             source = "environment"
         result.update(revision=record["revision"], source="database" if values else "environment",
                       api_key_source=source, has_api_key=source != "missing")
@@ -89,7 +115,8 @@ class RuntimeSettingsService:
         old = self.repository.read()["values"]
         values = body.model_dump(exclude={"expected_revision", "api_key", "clear_api_key"})
         encrypted = old.get("encrypted_api_key")
-        changed = values["base_url"] != old.get("base_url", llm_environment_defaults()["base_url"])
+        old_url = llm_environment_defaults(old)["base_url"]
+        changed = values["base_url"] != old_url
         if body.api_key is not None:
             if body.clear_api_key:
                 raise ValueError("不能同时填写新密钥和清除密钥")
@@ -98,9 +125,12 @@ class RuntimeSettingsService:
         elif body.clear_api_key:
             changed = changed or bool(encrypted)
             encrypted = None
+        elif encrypted and llm_origin(values["base_url"]) != llm_origin(old_url):
+            raise ValueError("更换服务地址时，请填写新密钥或明确清除原密钥")
         if encrypted:
             values["encrypted_api_key"] = encrypted
-        self.repository.save(actor, values, body.expected_revision, changed, legacy_connection_factory=self.legacy_connection)
+        revision = self.repository.save(actor, values, body.expected_revision, changed, legacy_connection_factory=self.legacy_connection)
+        remember_business_overrides("llm", revision, values)
         return self.public_view()
 
 
@@ -108,7 +138,8 @@ class RuntimeSettingsService:
         old = self.repository.read()["values"]
         changed = bool(old.get("encrypted_api_key"))
         changed = changed or old.get("base_url", llm_environment_defaults()["base_url"]) != llm_environment_defaults()["base_url"]
-        self.repository.save(actor, {}, expected_revision, changed, reset=True, legacy_connection_factory=self.legacy_connection)
+        revision = self.repository.save(actor, {}, expected_revision, changed, reset=True, legacy_connection_factory=self.legacy_connection)
+        remember_business_overrides("llm", revision, {})
         return self.public_view()
 
 

@@ -2,10 +2,11 @@
 import os
 import threading
 from unittest.mock import Mock, patch
+from sqlalchemy.exc import OperationalError
 
 import scheduler
 from services.admin_work import exclusive_admin_work
-from services.scheduler_control import SchedulerControlService, pause_requested
+from services.scheduler_control import SchedulerControlService, pause_requested, restore_scheduler_control
 from services.operational_settings import OperationalSettingsService
 from app.schemas.operational_settings import CrawlerSettingsWrite
 from tests.admin_support import AdminDatabaseTestCase
@@ -90,6 +91,26 @@ class SchedulerControlTests(AdminDatabaseTestCase):
         run.assert_not_called()
         images.assert_not_called()
         self.assertTrue(SchedulerControlService().status()["paused"])
+
+    def test_control_table_failure_does_not_stop_cycle_or_discard_in_memory_pause(self):
+        unavailable = OperationalError("SELECT", {}, OSError("unavailable"))
+        read = "db.scheduler_control.SchedulerControlRepository.read"
+        with patch(read, side_effect=unavailable):
+            with self.assertLogs("services.scheduler_control", level="WARNING"):
+                restore_scheduler_control()
+            with patch.object(scheduler, "_run_cycle_job") as cycle:
+                scheduler.cycle_job()
+                cycle.assert_called_once()
+            with self.assertRaises(OperationalError):
+                self.control.status()
+        self.control.change(self.actor, True, 0)
+        with patch(read, side_effect=unavailable):
+            self.assertFalse(scheduler.may_start_step())
+        with patch("services.scheduler_control._paused", False):
+            with patch("services.scheduler_control._retry_at", 0):
+                # 启动时控制表不可读，之后无需打开页面，定时任务会自行恢复持久暂停。
+                self.assertFalse(scheduler.may_start_step())
+                self.assertTrue(pause_requested())
 
     def test_stale_revision_and_audit_failure_leave_state_unchanged(self):
         self.control.change(self.actor, True, 0)

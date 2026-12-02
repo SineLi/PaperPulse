@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.schemas.operational_settings import CrawlerSettingsWrite, MailSettingsWrite
 from services.operational_settings import OperationalSettingsService, crawler_settings, environment_values, use_crawler_snapshot
@@ -18,6 +19,7 @@ class OperationalSettingsTests(AdminDatabaseTestCase):
         self.actor = {"id": 1, "username": "admin"}
         self.service = OperationalSettingsService()
         env = patch.dict(os.environ, {"JWT_SECRET": "operational-test-root", "SMTP_KEY": "private-env-smtp",
+                                     "SMTP_SERVER": "smtp.example.com", "SMTP_USERNAME": "sender@example.com",
                                      "Elsevier_KEY": "private-env-elsevier", "DATABASE_URL": "test-only-patched-connection"})
         env.start()
         self.addCleanup(env.stop)
@@ -85,6 +87,28 @@ class OperationalSettingsTests(AdminDatabaseTestCase):
             config = self.service.effective("crawler")
             self.assertEqual(config["article_workers"], 3)
             self.assertEqual(config["rss_timeout_secs"], 12)
+
+    def test_worker_uses_known_config_during_optional_table_failure(self):
+        from services.mail_service import mail_settings
+        self.service.save("mail", self.actor, self.mail())
+        self.assertEqual(mail_settings()["password"], "private-smtp")
+        self.service.save("mail", self.actor, self.mail(expected_revision=1, password="updated-smtp"))
+        failure = OperationalError("SELECT", {}, OSError("unavailable"))
+        with patch("db.runtime_settings.RuntimeSettingsRepository.read", side_effect=failure):
+            with self.assertLogs("services.settings_snapshot", level="WARNING"):
+                self.assertEqual(mail_settings()["password"], "updated-smtp")
+                self.assertEqual(crawler_settings()["article_workers"], environment_values("crawler")["article_workers"])
+            with self.assertRaises(OperationalError):
+                self.service.public_view("mail")
+
+    def test_mail_new_destination_cannot_reuse_previous_password(self):
+        self.service.save("mail", self.actor, self.mail())
+        with self.assertRaisesRegex(ValueError, "新密钥"):
+            self.service.save("mail", self.actor, self.mail(expected_revision=1, server="new.example.invalid", password=None))
+        self.service.save("mail", self.actor, self.mail(expected_revision=1, server="new.example.invalid",
+                                                       password=None, clear_password=True))
+        self.assertIsNone(self.service.effective("mail")["password"])
+        self.assertFalse(self.service.public_view("mail")["has_secret"])
 
     def test_each_send_reads_new_mail_config_and_uses_verified_tls_with_timeout(self):
         from services.mail_service import send_verification_email

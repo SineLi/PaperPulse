@@ -10,6 +10,12 @@ from sqlalchemy.pool import StaticPool
 
 class AdminDatabaseTestCase(unittest.TestCase):
     def setUp(self):
+        pause = patch.multiple("services.scheduler_control", _paused=False, _revision=None, _retry_at=None)
+        pause.start()
+        self.addCleanup(pause.stop)
+        snapshots = patch("services.settings_snapshot._snapshots", {})
+        snapshots.start()
+        self.addCleanup(snapshots.stop)
         # API 测试会在线程中访问数据库，所有线程共享这一个内存连接。
         self.engine = create_engine(
             "sqlite://", poolclass=StaticPool,

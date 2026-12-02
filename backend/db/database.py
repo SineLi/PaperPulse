@@ -78,8 +78,8 @@ def get_management_engine() -> Engine:
 
 
 @contextmanager
-def use_management_pool():
-    token = _management_pool.set(True)
+def use_management_pool(enabled: bool = True):
+    token = _management_pool.set(enabled)
     try:
         yield
     finally:
