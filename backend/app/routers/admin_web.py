@@ -1,5 +1,6 @@
 """Jinja2 管理页面；直接调用 Service，不通过 HTTP 请求自身 API。"""
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from math import ceil
@@ -60,6 +61,61 @@ def display_bytes(value) -> str:
 
 
 templates.env.filters["file_size"] = display_bytes
+
+
+def llm_text_items(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.splitlines()
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def format_llm_summary(value: str | None) -> list[tuple[str, str | list[str]]]:
+    """把现有摘要字段整理成页面区块，旧纯文本摘要也能阅读。"""
+    text = (value or "").strip()
+    # 兼容早期模型把结构化摘要包在 Markdown JSON 围栏里的输出。
+    if text.startswith("```") and text.endswith("```"):
+        first_line, separator, body = text.partition("\n")
+        if separator and first_line.strip().lower() in ("```", "```json"):
+            text = body.removesuffix("```").strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        # 损坏的结构化内容不把键名或括号直接显示给管理员。
+        if text.startswith(("{", "[", "```")):
+            return []
+        return [("", text)]
+    if isinstance(data, str) and data.strip():
+        return [("", data.strip())]
+    if not isinstance(data, dict):
+        return []
+
+    sections = []
+    for field, label in (
+        ("title", "摘要标题"),
+        ("one_sentence_summary", "一句话总结"),
+        ("background", "研究背景"),
+        ("summary", "研究内容"),
+        ("highlights", "亮点与价值"),
+        ("innovations", "创新点"),
+    ):
+        content = data.get(field)
+        if field == "innovations" or isinstance(content, list):
+            content = llm_text_items(content)
+        elif isinstance(content, str):
+            content = content.strip()
+        else:
+            continue
+        if content:
+            sections.append((label, content))
+
+    tags = llm_text_items(data.get("maintag")) + llm_text_items(data.get("subtags"))
+    if tags:
+        sections.append(("主题标签", " · ".join(dict.fromkeys(tags))))
+    return sections
 
 
 def web_admin(request: Request) -> dict:
@@ -283,7 +339,7 @@ def article_page(request: Request, article_id: int = Path(ge=1, le=2147483647), 
         safe_link = None
     return render(request, "article.html", identity, {
         "nav": "articles", "title": "文章详情", "description": article["title"],
-        "article": article, "safe_link": safe_link,
+        "article": article, "safe_link": safe_link, "llm_sections": format_llm_summary(article["llm_summary"]),
     })
 
 

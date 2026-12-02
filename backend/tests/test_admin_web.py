@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -150,11 +151,45 @@ class AdminWebTests(AdminDatabaseTestCase):
         response = self.client.get("/admin/articles/10")
         self.assertNotIn("<script>alert(1)</script>", response.text)
         self.assertIn("&lt;script&gt;", response.text)
+        self.assertIn("&lt;img src=x onerror=alert(2)&gt;", response.text)
         self.assertNotIn('href="javascript:', response.text)
         self.assertNotIn('<img src=x', response.text)
         with self.connection() as conn:
             conn.execute(text("UPDATE articles SET link = 'https://[' WHERE id = 10"))
         self.assertEqual(self.client.get("/admin/articles/10").status_code, 200)
+
+    def test_article_llm_summary_is_rendered_as_readable_sections(self):
+        self.login()
+        summary = json.dumps({
+            "title": "中文研究标题", "one_sentence_summary": "一句话内容",
+            "background": "背景内容", "summary": "研究内容正文", "highlights": "亮点内容",
+            "innovations": ["发现 A", "<script>不执行</script>", ""],
+            "maintag": "物理", "subtags": ["光学", "物理", "成像"],
+        }, ensure_ascii=False)
+        with self.connection() as conn:
+            conn.execute(text("UPDATE articles SET llm_summary = :summary WHERE id = 10"), {"summary": summary})
+        response = self.client.get("/admin/articles/10")
+        self.assertEqual(response.status_code, 200)
+        for value in ("一句话总结", "研究背景", "亮点与价值", "创新点", "中文研究标题",
+                      '<li class="long-text">发现 A</li>', "&lt;script&gt;不执行&lt;/script&gt;", "物理 · 光学 · 成像"):
+            self.assertIn(value, response.text)
+        self.assertNotIn("one_sentence_summary", response.text)
+        self.assertNotIn("<script>不执行</script>", response.text)
+        self.assertEqual(self.client.get("/admin/api/articles/10").json()["llm_summary"], summary)
+        with self.connection() as conn:
+            conn.execute(text("UPDATE articles SET llm_summary = :summary WHERE id = 10"),
+                         {"summary": "```json\n" + summary + "\n```"})
+        self.assertIn("一句话内容", self.client.get("/admin/articles/10").text)
+
+    def test_article_with_invalid_structured_summary_has_a_readable_empty_state(self):
+        self.login()
+        for summary in ('{"broken_field": ', '{"broken_field": ' + "1" * 5000 + "}", "```json\n```"):
+            with self.connection() as conn:
+                conn.execute(text("UPDATE articles SET llm_summary = :summary WHERE id = 10"), {"summary": summary})
+            response = self.client.get("/admin/articles/10")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("暂无可展示的摘要", response.text)
+            self.assertNotIn("broken_field", response.text)
 
     def test_large_id_is_rejected_before_database_query(self):
         self.login()
