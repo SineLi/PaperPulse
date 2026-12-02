@@ -68,6 +68,17 @@ class BootstrapTests(unittest.TestCase):
         value = safe_connection_url("redis://user:private-password@localhost:6379/0?password=private-query")
         self.assertEqual(value, "redis://localhost:6379/0")
 
+    def test_bad_database_argument_is_not_copied_into_startup_logs(self):
+        from sqlalchemy.exc import ArgumentError
+        import run
+        url = "postgresql+psycopg://user:secret-test-password@localhost:5432/example"
+        with patch.dict(os.environ, {"DATABASE_URL": url}):
+            with patch("sqlalchemy.create_engine", side_effect=ArgumentError(url)):
+                with patch.object(run, "logger") as logs, self.assertRaises(SystemExit):
+                    run.check_db()
+        logs.error.assert_called_once()
+        self.assertNotIn("secret-test-password", str(logs.mock_calls))
+
     def test_legacy_startup_without_admin_bypasses_setup(self):
         import run
         new_directory = self.directory / "legacy"

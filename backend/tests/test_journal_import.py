@@ -104,6 +104,34 @@ class JournalImportTests(AdminDatabaseTestCase):
         with self.assertRaises(ValueError):
             self.service.confirm(self.actor, second["token"])
 
+    def test_confirm_does_not_remove_a_concurrent_new_preview(self):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        from threading import Event
+        first = self.preview("name\nFirst upload\n")
+        confirming = Event()
+        release = Event()
+
+        def apply_import(actor, plan):
+            confirming.set()
+            if not release.wait(timeout=3):
+                raise TimeoutError("test did not release import")
+            return plan["counts"]
+
+        with patch.object(self.service.repository, "apply_import", side_effect=apply_import):
+            with ThreadPoolExecutor(max_workers=2) as worker:
+                confirm = worker.submit(self.service.confirm, self.actor, first["token"])
+                try:
+                    self.assertTrue(confirming.wait(timeout=2))
+                    pending = worker.submit(self.preview, "name\nSecond upload\n")
+                    with self.assertRaises(TimeoutError):
+                        pending.result(timeout=0.1)
+                finally:
+                    release.set()
+                self.assertEqual(confirm.result(timeout=2)["created"], 1)
+                second = pending.result(timeout=2)
+        saved = json.loads(self.redis.get_value_or_raise(preview_key(self.actor["id"])))
+        self.assertEqual(saved["token"], second["token"])
+
     def test_audit_failure_rolls_back_whole_batch_and_retains_preview_for_retry(self):
         preview = self.preview("id,name,if\n1,Nature,4\n20,Must roll back,5\n")
         with patch("db.admin_journals.add_audit", side_effect=RuntimeError("audit failed")):

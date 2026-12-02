@@ -6,7 +6,7 @@ import io
 from pydantic import ValidationError
 
 from app.schemas.admin_journals import JournalValues
-from db.admin_journals import journal_snapshot
+from db.admin_journals import MAX_NEW_EXPLICIT_ID, journal_snapshot
 
 MAX_CSV_BYTES = 10 * 1024 * 1024
 MAX_CSV_ROWS = 50000
@@ -123,6 +123,8 @@ def build_import_plan(rows: list[dict], existing: list[dict], errors: list[dict]
             message = "文件内重复匹配同一期刊 ID 或名称"
         elif owner is not None and (target is None or owner["id"] != target["id"]):
             message = "该名称属于另一 ID，不能合并或交换期刊身份"
+        elif target is None and requested_id is not None and requested_id > MAX_NEW_EXPLICIT_ID:
+            message = "新增期刊的指定 ID 过大，请留空使用自动编号"
         used_names.add(name)
         if target_id is not None:
             used_ids.add(target_id)

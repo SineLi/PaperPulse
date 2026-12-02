@@ -109,6 +109,23 @@ class AdminPostgresTests(unittest.TestCase):
                     service.finish(body)
                 migrate.assert_not_called()
 
+    @unittest.skipUnless(os.getenv("ADMIN_TEST_REDIS_URL"), "requires isolated Redis")
+    def test_setup_can_adopt_an_existing_admin_marker_with_original_root(self):
+        from tempfile import TemporaryDirectory
+        from services.bootstrap import BootstrapService
+        with self.connection() as conn:
+            conn.execute(text("UPDATE admin_installation SET initialized_at = CURRENT_TIMESTAMP"))
+        with TemporaryDirectory() as directory:
+            store = self.bootstrap_store(directory)
+            original_root = "original-fixture-root"
+            store.state.update(JWT_SECRET=original_root, generated_secret=False)
+            self.assertTrue(BootstrapService(store).detect_existing())
+            self.assertEqual(store.state["JWT_SECRET"], original_root)
+        with self.connection() as conn:
+            marker = conn.execute(text("SELECT installation_id, root_fingerprint FROM admin_installation")).one()
+            self.assertIsNotNone(marker.installation_id)
+            self.assertIsNotNone(marker.root_fingerprint)
+
     def test_deployment_grant_preserves_password_and_audits_once(self):
         from scripts.grant_admin import grant
         with self.connection() as conn:
@@ -471,13 +488,21 @@ class AdminPostgresTests(unittest.TestCase):
         actor = {"id": 1, "username": "admin"}
         source = b"id,name,if,sci\n1,100%_Nature,7.6,4\n100,CSV explicit,2,3\n,CSV automatic,3,2\n"
         with patch("services.admin_journal_import.get_client", return_value=MemoryRedis()):
+            invalid = service.preview(actor, b"id,name\n2147483647,Out of space\n")
+            self.assertEqual(invalid["error_count"], 1)
+            self.assertIsNone(invalid["token"])
             preview = service.preview(actor, source)
             self.assertEqual(preview["error_count"], 0)
+            with self.connection() as conn:
+                sequence_before = conn.execute(text("SELECT last_value, is_called FROM journals_id_seq")).one()
             with patch("db.admin_journals.add_audit", side_effect=RuntimeError("test rollback")):
                 with self.assertRaises(RuntimeError):
                     service.confirm(actor, preview["token"])
             self.assertIsNone(AdminService().get_journal(100))
             self.assertIsNone(AdminService().get_journal(1)["impact_factor"])
+            with self.connection() as conn:
+                sequence_after = conn.execute(text("SELECT last_value, is_called FROM journals_id_seq")).one()
+                self.assertEqual(sequence_after, sequence_before)
             service.confirm(actor, preview["token"])
             self.assertEqual(AdminService().get_journal(100)["sci"], 3)
             self.assertEqual(AdminService().get_journal(1)["sci"], 4)
@@ -492,6 +517,55 @@ class AdminPostgresTests(unittest.TestCase):
                 conn.execute(text("UPDATE journals SET publisher = 'Changed after preview' WHERE id = 1"))
             with self.assertRaisesRegex(ValueError, "变化"):
                 service.confirm(actor, preview["token"])
+
+    def test_csv_confirm_does_not_block_writes_to_untouched_journals(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from db.admin_operations import add_audit
+        from services.admin_journal_import import AdminJournalImportService
+        from tests.test_admin_session import MemoryRedis
+        service = AdminJournalImportService()
+        actor = {"id": 1, "username": "admin"}
+        audit_reached = Event()
+        release = Event()
+        with self.connection() as conn:
+            conn.execute(text("INSERT INTO journals (id, name, crawler_enabled) VALUES (2, 'Untouched', TRUE)"))
+
+        def hold_transaction(conn, actor, action, details):
+            audit_reached.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("test failed to release import")
+            return add_audit(conn, actor, action, details)
+
+        with patch("services.admin_journal_import.get_client", return_value=MemoryRedis()):
+            preview = service.preview(actor, b"id,name,if\n1,100%_Nature,8.7\n")
+            with patch("db.admin_journals.add_audit", side_effect=hold_transaction):
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    future = worker.submit(service.confirm, actor, preview["token"])
+                    try:
+                        self.assertTrue(audit_reached.wait(timeout=3))
+                        with self.connection() as conn:
+                            conn.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                            result = conn.execute(text("UPDATE journals SET crawler_enabled = FALSE WHERE id = 2 RETURNING id"))
+                            self.assertEqual(result.scalar_one(), 2)
+                    finally:
+                        release.set()
+                    self.assertEqual(future.result(timeout=5)["updated"], 1)
+
+    def test_downgrade_refuses_to_drop_active_batch_connections(self):
+        from sqlalchemy.exc import DBAPIError
+        with self.connection() as conn:
+            conn.execute(text("""INSERT INTO articles (title, link, llm_status)
+                VALUES ('Active batch fixture', 'https://example.invalid/active-batch', 'local-fixture')"""))
+        root = Path(__file__).resolve().parents[1]
+        cfg = Config(str(root / "alembic.ini"))
+        cfg.set_main_option("script_location", str(root / "db/alembic"))
+        with self.assertRaisesRegex(DBAPIError, "Resolve in-flight LLM batches"):
+            with self.connection() as conn:
+                cfg.attributes["connection"] = conn
+                command.downgrade(cfg, "d4e5f6071829")
+        with self.connection() as conn:
+            self.assertEqual(conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one(), "f60718293a4b")
 
     def test_csv_full_repository_catalog_and_unchanged_reimport(self):
         from services.admin_journal_import import AdminJournalImportService

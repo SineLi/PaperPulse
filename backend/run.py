@@ -104,20 +104,18 @@ def check_db():
         with probe_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         logger.info("Database connection OK.")
-    except ArgumentError as e:
+    except ArgumentError:
         logger.error(
             "DATABASE_URL is malformed — check the format:\n"
             "  Expected: postgresql+psycopg://user:password@host:port/dbname\n"
-            "  Got     : %s\n"
-            "  Detail  : %s",
-            display_url, e,
+            "  Got     : %s",
+            display_url,
         )
         sys.exit(1)
     except OperationalError as e:
-        # Extract the most useful part of the psycopg error
-        cause = str(e.orig) if e.orig else str(e)
-        first_line = cause.splitlines()[0]
-        if "timeout" in first_line.lower() or "timed out" in first_line.lower():
+        # 原始错误可能含用户名或连接字符串，日志只保留脱敏地址与 SQLSTATE。
+        cause = str(e.orig or e).lower()
+        if "timeout" in cause or "timed out" in cause:
             logger.error(
                 "Database probe timed out after %ds — is PostgreSQL reachable at %s?",
                 PROBE_TIMEOUT_SECS, display_url,
@@ -125,13 +123,13 @@ def check_db():
         else:
             logger.error(
                 "Cannot connect to PostgreSQL at %s\n"
-                "  %s\n"
+                "  SQLSTATE: %s\n"
                 "  Make sure the database is running and credentials are correct.",
-                display_url, first_line,
+                display_url, getattr(e.orig, "sqlstate", None) or "unknown",
             )
         sys.exit(1)
     except Exception as e:
-        logger.error("Database probe failed: %s", e)
+        logger.error("Database probe failed at %s: %s", display_url, type(e).__name__)
         sys.exit(1)
     finally:
         if probe_engine is not None:

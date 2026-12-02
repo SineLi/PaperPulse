@@ -16,4 +16,19 @@ def upgrade():
 
 
 def downgrade():
+    # 旧程序无法领取这些批次。先完成领取或受控恢复，不允许直接删除有效连接记录。
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM articles a
+                WHERE a.llm_summary IS NULL
+                  AND (a.llm_status LIKE 'local-%' OR EXISTS (
+                    SELECT 1 FROM llm_batch_connections b WHERE b.id = a.llm_status
+                  ))
+            ) THEN
+                RAISE EXCEPTION 'Resolve in-flight LLM batches before downgrading';
+            END IF;
+        END $$;
+    """)
     op.drop_table("llm_batch_connections")

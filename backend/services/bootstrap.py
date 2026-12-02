@@ -276,7 +276,7 @@ class BootstrapService:
         validate_connections(database, cache)
         self.probe(database, cache)
         marker, occupied, has_admin = inspect_database(database)
-        if marker is not None:
+        if marker is not None and (marker["installation_id"] or marker["root_fingerprint"]):
             if marker["installation_id"] != self.store.state["installation_id"] or marker["root_fingerprint"] != root_fingerprint(self.store):
                 raise RuntimeError("数据库与当前安装目录不匹配，请恢复对应的启动配置")
         elif self.store.state.get("completed"):
