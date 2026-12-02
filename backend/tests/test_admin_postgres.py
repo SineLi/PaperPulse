@@ -117,7 +117,8 @@ class AdminPostgresTests(unittest.TestCase):
             environment = dict(os.environ)
             environment.pop("JWT_SECRET", None)
             environment.update(DATABASE_URL=url.render_as_string(hide_password=False),
-                REDIS_URL=os.environ["ADMIN_TEST_REDIS_URL"], PAPERPULSE_DATA_DIR=directory, PYTHONUTF8="1")
+                REDIS_URL=os.environ["ADMIN_TEST_REDIS_URL"], PAPERPULSE_DATA_DIR=directory, PYTHONUTF8="1",
+                ADMIN_WRITE_MODULES="crawler")
             endpoint = "http://127.0.0.1:" + str(port)
 
             def start():
@@ -277,6 +278,7 @@ class AdminPostgresTests(unittest.TestCase):
             conn.execute(text("UPDATE users SET password_hash = :password WHERE id = 1"),
                          {"password": hash_password("admin-test-password")})
         app = FastAPI()
+        app.state.admin_write_modules = frozenset({"crawler"})
         app.include_router(admin_router)
         app.include_router(session_router)
         with patch("services.admin_session.get_client", return_value=redis_client):

@@ -20,6 +20,7 @@ from services.runtime_settings import RuntimeSettingsService
 from services.environment_inventory import ENVIRONMENT_INVENTORY
 from services.operational_settings import OperationalSettingsService
 from app.core.admin_navigation import PRIMARY_NAV, NAV_GROUPS, SECTION_TABS
+from app.core.admin_rollout import MODULE_LABELS, require_module, write_modules
 from app.core.operational_forms import MAIL_FIELDS, CRAWLER_FIELDS
 from utils.fetcher_registry import FETCHER_REGISTRY
 from db.job_runs import JobRunRepository
@@ -76,6 +77,10 @@ def render(request: Request, template: str, identity: dict, context: dict):
     context["user"] = identity["user"]
     context["csrf"] = identity["csrf"]
     context["preview"] = os.getenv("ADMIN_PREVIEW_MODE") == "1"
+    modules = write_modules(request)
+    context["write_modules"] = modules
+    if len(modules) != len(MODULE_LABELS):
+        context["write_labels"] = [label for key, label in MODULE_LABELS.items() if key in modules]
     # 静态文件带修改版本，已有浏览器不会继续用缓存中的旧写操作脚本。
     static_directory = FilePath(__file__).resolve().parents[1] / "admin_static"
     context["script_version"] = (static_directory / "production.js").stat().st_mtime_ns
@@ -165,6 +170,7 @@ def journals_page(
 @router.get("/journals/new")
 def new_journal_page(request: Request, identity: dict = Depends(web_admin)):
     # 固定路径先于 /{journal_id} 登记，避免把 new 当成整数 ID。
+    require_module(request, "journals")
     return render(request, "journal_form.html", identity, {
         "nav": "journals", "title": "新增期刊", "description": "维护期刊资料和抓取来源。",
         "journal": None,
@@ -173,6 +179,7 @@ def new_journal_page(request: Request, identity: dict = Depends(web_admin)):
 
 @router.get("/journals/import")
 def journal_import_page(request: Request, identity: dict = Depends(web_admin)):
+    require_module(request, "journals")
     return render(request, "journal_import.html", identity, {
         "nav": "journals", "title": "CSV 批量导入", "description": "先核对预览，再一键新增或更新期刊资料。",
     })
@@ -180,6 +187,7 @@ def journal_import_page(request: Request, identity: dict = Depends(web_admin)):
 
 @router.get("/journals/{journal_id}/edit")
 def edit_journal_page(request: Request, journal_id: int = Path(ge=1, le=2147483647), identity: dict = Depends(web_admin)):
+    require_module(request, "journals")
     journal = service.get_journal(journal_id)
     if journal is None:
         raise HTTPException(status_code=404, detail="Journal not found")

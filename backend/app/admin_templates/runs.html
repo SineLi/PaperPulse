@@ -3,7 +3,7 @@
 <section class="panel p-3 mb-3" {% if scheduler_control.state == 'pausing' %}data-auto-refresh="true"{% endif %}>
   <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap">
     <h2>调度器 · {{ {'idle':'空闲','running':'执行中','pausing':'暂停中，等待收尾','paused':'已暂停'}[scheduler_control.state] }}</h2>
-    <button class="btn btn-outline-primary" type="button" id="scheduler-toggle" data-revision="{{ scheduler_control.revision }}" data-action="{{ 'resume' if scheduler_control.paused else 'pause' }}">{{ '继续调度' if scheduler_control.paused else '暂停调度' }}</button>
+    {% if 'crawler' in write_modules %}<button class="btn btn-outline-primary" type="button" id="scheduler-toggle" data-revision="{{ scheduler_control.revision }}" data-action="{{ 'resume' if scheduler_control.paused else 'pause' }}">{{ '继续调度' if scheduler_control.paused else '暂停调度' }}</button>{% endif %}
   </div>
   {% if not scheduler_control.enabled %}<p class="small text-secondary mt-2 mb-0">定时调度未启用。开关仅保存暂停状态；继续不会启动以 --no-scheduler 关闭的定时服务。</p>
   {% elif scheduler_control.next_run_at %}<p class="small text-secondary mt-2 mb-0">下次计划：{{ scheduler_control.next_run_at|admin_time }}</p>{% endif %}

@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from app.core.admin_rollout import MODULE_LABELS
 from sqlalchemy import text
 
 from app.routers.admin import router as admin_router
@@ -36,6 +37,7 @@ class AdminSessionTests(AdminDatabaseTestCase):
     def setUp(self):
         super().setUp()
         app = FastAPI()
+        app.state.admin_write_modules = frozenset(MODULE_LABELS)
         app.include_router(session_router)
         app.include_router(admin_router)
         self.client = TestClient(app)

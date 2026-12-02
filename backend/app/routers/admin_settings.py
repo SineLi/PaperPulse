@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.admin_dependency import get_current_admin
+from app.core.admin_rollout import enforce_rollout
 from app.routers.admin import disable_admin_cache
 from app.schemas.admin_settings import LLMSettingsWrite, SettingsReset
 from services.runtime_settings import RuntimeSettingsService
@@ -11,7 +12,7 @@ from app.schemas.operational_settings import MailSettingsWrite, CrawlerSettingsW
 from services.operational_settings import OperationalSettingsService
 
 router = APIRouter(prefix="/admin/api/settings", tags=["admin-settings"],
-                   dependencies=[Depends(get_current_admin), Depends(disable_admin_cache)])
+                   dependencies=[Depends(get_current_admin), Depends(disable_admin_cache), Depends(enforce_rollout)])
 settings = RuntimeSettingsService()
 operational = OperationalSettingsService()
 

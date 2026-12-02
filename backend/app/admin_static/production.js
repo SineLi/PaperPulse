@@ -30,6 +30,18 @@ function updateSelection() {
   }
 }
 
+for (const button of document.querySelectorAll('.llm-requeue')) {
+  button.addEventListener('click', function () {
+    const confirmed = window.confirm('请先确认原服务的批次确实无法领取。重新排队可能重复提交并产生费用。继续吗？');
+    if (!confirmed) return;
+    sendAction('/admin/api/llm/batches/requeue', {
+      reference: button.dataset.reference,
+      expected_count: Number(button.dataset.count),
+      unavailable_confirmed: true,
+    }, '/admin/llm', '未完成文章已重新排队。');
+  });
+}
+
 async function sendAction(path, payload, destination, message, method) {
   if (busy) return;
   busy = true;

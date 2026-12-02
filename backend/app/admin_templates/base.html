@@ -33,6 +33,9 @@
         <button class="btn btn-outline-secondary btn-sm" id="admin-refresh">刷新</button>
       </div>
       <div id="feedback" role="status" aria-live="polite" hidden></div>
+      {% if write_labels is defined %}
+      <p class="small text-secondary">{% if write_labels %}已开放写入：{{ write_labels|join('、') }}。{% else %}当前为只读模式。{% endif %}</p>
+      {% endif %}
       {% if section_tabs %}<nav class="section-tabs" aria-label="当前栏目页签">{% for key, label, path in section_tabs %}<a class="section-tab {{ 'active' if nav == key }}" href="{{ path }}" {% if nav == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>{% endif %}
       {% block content %}{% endblock %}
     </main>

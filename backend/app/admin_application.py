@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.core.admin_rollout import configured_write_modules
 from app.routers import admin, admin_journal_import, admin_session, admin_settings, admin_web
 
 
@@ -23,6 +24,7 @@ async def unhandled_exception_handler(request, exc):
 
 def create_admin_app():
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.admin_write_modules = configured_write_modules()
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
     app.include_router(admin.router)

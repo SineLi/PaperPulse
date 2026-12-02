@@ -5,6 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Response
 
 from app.core.admin_dependency import get_current_admin
+from app.core.admin_rollout import enforce_rollout
 from app.schemas.admin import (
     AdminArticleDetail,
     AdminArticlePage,
@@ -26,6 +27,7 @@ from services.admin_operations import AdminOperationsService
 from services.admin_users import AdminUserService
 from services.admin_cache import AdminCacheService
 from services.admin_journals import AdminJournalService
+from services.admin_work import exclusive_admin_work
 from db.job_runs import JobRunRepository
 from services.scheduler_control import SchedulerControlService
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -51,7 +53,7 @@ def disable_admin_cache(response: Response) -> None:
 router = APIRouter(
     prefix="/admin/api",
     tags=["admin"],
-    dependencies=[Depends(get_current_admin), Depends(disable_admin_cache)],
+    dependencies=[Depends(get_current_admin), Depends(disable_admin_cache), Depends(enforce_rollout)],
 )
 
 
@@ -106,6 +108,24 @@ def job_runs(kind: Literal["article_fetch", "image_cache", "llm_update", "llm_su
 @router.get("/llm/batches")
 def llm_batches():
     return JobRunRepository().active_batches()
+
+
+class BatchRequeue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: str = Field(min_length=1, max_length=200)
+    expected_count: StrictInt = Field(gt=0)
+    unavailable_confirmed: Literal[True]
+
+
+@router.post("/llm/batches/requeue")
+def requeue_llm_batch(body: BatchRequeue, actor: dict = Depends(get_current_admin)):
+    try:
+        # 与领取和提交互斥，远端仍可领取时不使用这个手工恢复入口。
+        with exclusive_admin_work():
+            count = JobRunRepository().requeue_batch(actor, body.reference, body.expected_count)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"requeued": count}
 
 
 @router.get("/publishers", response_model=list[AdminPublisher])

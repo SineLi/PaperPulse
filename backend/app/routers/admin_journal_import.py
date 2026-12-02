@@ -4,12 +4,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.core.admin_dependency import get_current_admin
+from app.core.admin_rollout import enforce_rollout
 from app.routers.admin import disable_admin_cache
 from services.admin_journal_import import AdminJournalImportService
 from services.journal_csv import MAX_CSV_BYTES, TEMPLATE_HEADER
 
 router = APIRouter(prefix="/admin/api/journal-import", tags=["admin-journal-import"],
-                   dependencies=[Depends(get_current_admin), Depends(disable_admin_cache)])
+                   dependencies=[Depends(get_current_admin), Depends(disable_admin_cache), Depends(enforce_rollout)])
 service = AdminJournalImportService()
 
 

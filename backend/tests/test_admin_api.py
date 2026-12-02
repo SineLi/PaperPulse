@@ -12,6 +12,7 @@ from app.routers.admin_settings import router as settings_router
 from app.routers.admin_journal_import import router as import_router
 from tests.test_admin_session import MemoryRedis
 from app.admin_application import validation_exception_handler
+from app.core.admin_rollout import MODULE_LABELS
 from fastapi.exceptions import RequestValidationError
 from tests.admin_support import AdminDatabaseTestCase
 
@@ -28,6 +29,7 @@ class AdminApiTests(AdminDatabaseTestCase):
     def setUp(self):
         super().setUp()
         self.app = FastAPI()
+        self.app.state.admin_write_modules = frozenset(MODULE_LABELS)
         self.app.include_router(router)
         self.app.include_router(settings_router)
         self.app.include_router(import_router)

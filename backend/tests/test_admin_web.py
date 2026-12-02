@@ -1,16 +1,10 @@
-from pathlib import Path
 from unittest.mock import patch
 
-from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.routers.admin import router as api_router
-from app.routers.admin_session import router as session_router
-from app.routers.admin_web import router as web_router
-from app.routers.admin_settings import router as settings_router
-from app.routers.admin_journal_import import router as import_router
+from app.admin_application import create_admin_app
+from app.core.admin_rollout import MODULE_LABELS
 from tests.admin_support import AdminDatabaseTestCase
 from tests.test_admin_session import MemoryRedis
 from services.admin_cache import AdminCacheService
@@ -29,13 +23,8 @@ WEB_PATHS = [
 class AdminWebTests(AdminDatabaseTestCase):
     def setUp(self):
         super().setUp()
-        app = FastAPI()
-        app.include_router(api_router)
-        app.include_router(session_router)
-        app.include_router(web_router)
-        app.include_router(settings_router)
-        app.include_router(import_router)
-        app.mount("/admin/static", StaticFiles(directory=Path(__file__).resolve().parents[1] / "app/admin_static"), name="admin-static")
+        app = create_admin_app()
+        app.state.admin_write_modules = frozenset(MODULE_LABELS)
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         redis_patch = patch("services.admin_session.get_client", return_value=MemoryRedis())
@@ -55,6 +44,63 @@ class AdminWebTests(AdminDatabaseTestCase):
         })
         self.assertEqual(response.status_code, 200)
         return response.json()["csrf_token"]
+
+    def test_rollout_filters_writes_and_keeps_login_and_queries(self):
+        self.client.app.state.admin_write_modules = frozenset()
+        csrf = self.login()
+        headers = {"X-Admin-CSRF": csrf}
+        page = self.client.get("/admin/journals")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("当前为只读模式", page.text)
+        self.assertNotIn("新增期刊", page.text)
+        self.assertNotIn("bulk-action", page.text)
+        self.assertEqual(self.client.get("/admin/journals/1/edit").status_code, 409)
+        self.assertIn("disabled", self.client.get("/admin/settings").text)
+        writes = [
+            ("POST", "/admin/api/journals"),
+            ("PUT", "/admin/api/journals/1"),
+            ("DELETE", "/admin/api/journals/1"),
+            ("POST", "/admin/api/journals/crawler-mode"),
+            ("POST", "/admin/api/fetch-runs"),
+            ("POST", "/admin/api/scheduler/pause"),
+            ("PATCH", "/admin/api/users/2/role"),
+            ("POST", "/admin/api/journal-import/preview"),
+            ("POST", "/admin/api/journal-import/confirm"),
+            ("PUT", "/admin/api/settings/llm"),
+            ("POST", "/admin/api/llm/batches/requeue"),
+            ("POST", "/admin/api/settings/mail/test"),
+            ("POST", "/admin/api/settings/crawler/reset"),
+        ]
+        for method, path in writes:
+            with self.subTest(path=path):
+                self.assertEqual(self.client.request(method, path, json={}, headers=headers).status_code, 409)
+        self.client.app.state.admin_write_modules = frozenset({"journals"})
+        page = self.client.get("/admin/journals")
+        self.assertIn("新增期刊", page.text)
+        self.assertNotIn("bulk-action", page.text)
+        response = self.client.post("/admin/api/journals", json={"name": "Rollout journal"}, headers=headers)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(self.client.post("/admin/api/scheduler/pause", json={}, headers=headers).status_code, 409)
+        self.assertEqual(self.client.post("/admin/session/logout", headers=headers).status_code, 200)
+
+    def test_llm_requeue_requires_confirmation_and_audits_without_releasing_other_batches(self):
+        with self.connection() as conn:
+            conn.execute(text("UPDATE articles SET llm_status = 'other-batch' WHERE id = 11"))
+        self.client.app.state.admin_write_modules = frozenset({"llm"})
+        csrf = self.login()
+        self.assertIn("重新排队", self.client.get("/admin/llm").text)
+        headers = {"X-Admin-CSRF": csrf}
+        path = "/admin/api/llm/batches/requeue"
+        payload = {"reference": "batch-123", "expected_count": 2, "unavailable_confirmed": False}
+        self.assertEqual(self.client.post(path, json=payload, headers=headers).status_code, 422)
+        payload["unavailable_confirmed"] = True
+        self.assertEqual(self.client.post(path, json=payload, headers=headers).status_code, 409)
+        self.assertEqual(len(self.client.get("/admin/api/llm/batches").json()), 2)
+        payload["expected_count"] = 1
+        self.assertEqual(self.client.post(path, json=payload, headers=headers).json(), {"requeued": 1})
+        remaining = self.client.get("/admin/api/llm/batches").json()
+        self.assertEqual([batch["batch_id"] for batch in remaining], ["other-batch"])
+        self.assertEqual(self.client.get("/admin/api/audit").json()[0]["action"], "llm_batch_requeue")
 
     def test_all_pages_redirect_unauthenticated_browsers_to_login(self):
         for path in WEB_PATHS:

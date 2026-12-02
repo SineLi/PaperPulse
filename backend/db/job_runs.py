@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
 
+from db.admin_operations import add_audit
 from db.database import get_db_connection
 
 
@@ -105,3 +106,16 @@ class JobRunRepository:
                 GROUP BY a.llm_status, b.remote_batch_id
                 ORDER BY MIN(a.created_at), a.llm_status LIMIT :limit"""), {"limit": limit}).mappings().all()
         return [dict(row) for row in rows]
+
+    def requeue_batch(self, actor: dict, reference: str, expected_count: int) -> int:
+        # 摘要保留，只有该批次仍未完成的文章回到队列；审计失败则整体回滚。
+        with get_db_connection() as conn:
+            result = conn.execute(text("""UPDATE articles SET llm_status = NULL
+                WHERE llm_status = :reference AND llm_summary IS NULL AND llm_status != 'processed'"""),
+                {"reference": reference})
+            if result.rowcount != expected_count:
+                raise ValueError("批次状态已变化，请刷新后重试")
+            conn.execute(text("""DELETE FROM llm_batch_connections WHERE id = :reference
+                AND NOT EXISTS (SELECT 1 FROM articles WHERE llm_status = :reference)"""), {"reference": reference})
+            add_audit(conn, actor, "llm_batch_requeue", {"batch_reference": reference, "articles": result.rowcount})
+            return result.rowcount

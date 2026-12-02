@@ -2,11 +2,12 @@
 {% block content %}
   <p class="small text-secondary">来源：{{ '数据库覆盖' if settings.source == 'database' else '环境默认值' }} · 密钥：{{ {'database':'已加密保存于数据库','environment':'由环境提供','missing':'尚未配置'}[settings.api_key_source] }}</p>
   <form id="llm-settings-form" method="post" class="panel settings-form" action="/admin/api/settings/llm" data-revision="{{ settings.revision }}">
+    <fieldset {% if 'llm' not in write_modules %}disabled{% endif %}>
     <div class="settings-grid">
       <div class="settings-field"><label for="base_url" class="form-label">OpenAI 兼容 API 地址 *</label><input class="form-control" type="url" id="base_url" name="base_url" required maxlength="2048" value="{{ settings.base_url }}"><div class="form-text">填写 API 根地址，例如 https://api.example.com/v1；服务商需要支持 Batch API。</div></div>
       <div class="settings-field"><label for="model" class="form-label">模型 *</label><input class="form-control" id="model" name="model" required maxlength="200" value="{{ settings.model }}"></div>
       <div class="settings-field"><label for="api_key" class="form-label">替换 API 密钥</label><input class="form-control" type="password" id="api_key" name="api_key" autocomplete="new-password" maxlength="4096" value=""><div class="form-text">留空保留现有密钥。保存后不会回显。</div></div>
-      <div class="form-check align-self-center"><input class="form-check-input" type="checkbox" id="clear_api_key" name="clear_api_key"><label class="form-check-label" for="clear_api_key">清除数据库密钥，回退环境密钥</label></div>
+      <div class="form-check align-self-center"><input class="form-check-input" type="checkbox" id="clear_api_key" name="clear_api_key"><label class="form-check-label" for="clear_api_key">清除数据库密钥</label><div class="form-text">只有服务地址匹配时才使用环境密钥。</div></div>
       {% for field, label, minimum, maximum, step in [('http_timeout_secs','请求超时（秒）',1,600,'any'), ('submission_limit','每轮提交上限（-1 为不限量）',-1,10000,1), ('temperature','Temperature',0,2,'any'), ('top_p','Top P',0.000001,1,'any')] %}
       <div class="settings-field"><label for="{{ field }}" class="form-label">{{ label }}</label><input class="form-control" type="number" id="{{ field }}" name="{{ field }}" min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}" required value="{{ settings[field] }}"></div>
       {% endfor %}
@@ -17,6 +18,7 @@
     <button class="btn btn-outline-secondary ms-2" type="button" id="llm-test">检查已保存的连接</button>
     <button class="btn btn-outline-secondary ms-2" type="button" id="llm-reset">恢复环境默认值</button>
     <div class="form-text mt-2">连接检查仅请求 Models 接口，不调用模型；成功也不能保证服务商支持批处理。</div>
+    </fieldset>
   </form>
 
 {% endblock %}
