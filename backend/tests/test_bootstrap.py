@@ -68,6 +68,25 @@ class BootstrapTests(unittest.TestCase):
         value = safe_connection_url("redis://user:private-password@localhost:6379/0?password=private-query")
         self.assertEqual(value, "redis://localhost:6379/0")
 
+    def test_legacy_startup_without_admin_bypasses_setup(self):
+        import run
+        new_directory = self.directory / "legacy"
+        with patch.dict(os.environ, {"PAPERPULSE_DATA_DIR": str(new_directory)}):
+            with patch("sys.argv", ["run.py", "--no-scheduler"]), patch.object(run, "load_env"):
+                with patch.object(run, "run_with_setup") as setup, patch.object(run, "run_application") as normal:
+                    run.main()
+        setup.assert_not_called()
+        normal.assert_called_once()
+        self.assertFalse(new_directory.exists())
+
+    def test_recovery_failure_does_not_skip_other_recovery_or_business_startup(self):
+        import run
+        with patch("db.admin_operations.AdminOperationsRepository.recover_interrupted_runs", side_effect=RuntimeError):
+            with patch("db.job_runs.JobRunRepository.recover_interrupted") as recover_jobs:
+                with self.assertLogs("run", level="ERROR"):
+                    run.recover_admin_runs()
+        recover_jobs.assert_called_once()
+
     def test_setup_requires_code_origin_and_never_echoes_secrets(self):
         app = create_setup_app(self.store)
         with TestClient(app) as client:

@@ -11,7 +11,7 @@ from app.routers.admin import router
 from app.routers.admin_settings import router as settings_router
 from app.routers.admin_journal_import import router as import_router
 from tests.test_admin_session import MemoryRedis
-from app.main import validation_exception_handler
+from app.admin_application import validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from tests.admin_support import AdminDatabaseTestCase
 

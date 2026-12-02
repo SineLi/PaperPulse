@@ -14,6 +14,7 @@ import argparse
 import logging
 import os
 import sys
+from pathlib import Path
 
 import dotenv
 import uvicorn
@@ -227,18 +228,30 @@ def print_banner(host: str, port: int, scheduler_enabled: bool):
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
+def recover_admin_runs():
+    # 同一进程开始采集前修复旧记录。记录坏了只记日志，正常服务仍需启动。
+    from db.database import use_management_pool
+    with use_management_pool():
+        try:
+            from db.admin_operations import AdminOperationsRepository
+            AdminOperationsRepository().recover_interrupted_runs()
+        except Exception:
+            logger.exception("event=admin_fetch_recovery_failed")
+        try:
+            from db.job_runs import JobRunRepository
+            JobRunRepository().recover_interrupted()
+        except Exception:
+            logger.exception("event=admin_job_recovery_failed")
+
+
 def run_application(args):
-    """基础配置已就绪后才导入正常应用依赖。"""
+    """数据库和 Redis 是业务的依赖，管理记录恢复属于可选操作。"""
     check_config()
     check_db()
     check_redis()
     init_db()
     configure_logging(force=True)
-    # 恢复中断记录必须早于启动调度器，避免把本次刚启动的任务误判为中断。
-    from db.admin_operations import AdminOperationsRepository
-    from db.job_runs import JobRunRepository
-    AdminOperationsRepository().recover_interrupted_runs()
-    JobRunRepository().recover_interrupted()
+    recover_admin_runs()
     bg_scheduler = None
     if not args.no_scheduler:
         from scheduler import start_background_scheduler
@@ -252,22 +265,9 @@ def run_application(args):
             bg_scheduler.shutdown(wait=False)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="PaperPulse Backend")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
-    parser.add_argument(
-        "--no-scheduler",
-        action="store_true",
-        help="Start API server only, without background scheduler",
-    )
-    args = parser.parse_args()
-
-    # 1. Load .env (local dev) — in Docker env is injected, this is a no-op
-    load_env()
-
+def run_with_setup(args, data_dir):
     from services.bootstrap import BootstrapService, BootstrapStore
-    store = BootstrapStore()
+    store = BootstrapStore(data_dir)
     with store.process_lock():
         store.prepare()
         service = BootstrapService(store)
@@ -289,8 +289,26 @@ def main():
             server.run()
             if not store.state.get("completed"):
                 return
+        # 经过向导配置的部署默认可以登录。显式关闭面板时仍优先使用部署配置。
+        os.environ.setdefault("ADMIN_PANEL_ENABLED", "1")
         run_application(args)
 
+
+def main():
+    parser = argparse.ArgumentParser(description="PaperPulse Backend")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    parser.add_argument("--no-scheduler", action="store_true", help="Start API server only")
+    parser.add_argument("--setup", action="store_true", help="Enable first-time setup for a new database")
+    args = parser.parse_args()
+    load_env()
+
+    data_dir = Path(os.getenv("PAPERPULSE_DATA_DIR") or Path(__file__).resolve().parent / "data")
+    if args.setup or (data_dir / "bootstrap.json").exists() or not os.getenv("JWT_SECRET"):
+        run_with_setup(args, data_dir)
+        return
+    # 已在使用环境配置的部署直接启动，即使尚未创建管理账号也继续提供业务 API。
+    run_application(args)
 
 
 if __name__ == "__main__":
