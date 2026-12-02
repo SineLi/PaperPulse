@@ -1,20 +1,16 @@
-import os
 import logging
 from db.article_db import ArticleRepository
 import time
 import json
-import jsonlines
 import io
 from openai import OpenAI
 import textwrap
 from utils.logging_utils import log_event
+from services.runtime_settings import RuntimeSettingsService
+from services.job_runs import count_metric, batch_status
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = os.getenv("LLM_BASE_URL")
-LM_API_KEY = os.getenv("LM_API_KEY")
-LLM_HTTP_TIMEOUT_SECS = float(os.getenv("LLM_HTTP_TIMEOUT_SECS", "120"))
-DEFAULT_SUBMISSION_LIMIT = int(os.getenv("LLM_SUBMISSION_LIMIT", "-1"))
 LLM_BATCH_WARN_AFTER_SECS = 2 * 60
 PROMPT = textwrap.dedent("""\
 你是一名专业学术助理，请基于以下摘要原文生成**中文**解释。
@@ -155,19 +151,30 @@ PROMPT = textwrap.dedent("""\
 """)
 
 class LLMService:
-    def __init__(self):
-        self.app = OpenAI(
-            api_key=LM_API_KEY,
-            base_url=BASE_URL,
-            timeout=LLM_HTTP_TIMEOUT_SECS,
-        )
-        self.repo = ArticleRepository() # 注入依赖
+    def __init__(self, config=None):
+        self.reload_config = config is None
+        self.config = RuntimeSettingsService().effective() if config is None else config
+        self.repo = ArticleRepository()
+
+    def api_client(self, config):
+        if not config.get("api_key"):
+            raise RuntimeError("LLM API key is not configured")
+        return OpenAI(api_key=config["api_key"], base_url=config["base_url"],
+                      timeout=config["http_timeout_secs"], max_retries=0)
 
     def run_submission_cycle(self, limit=None):
         """执行一次完整的提交周期"""
+        # 保存不打断在途请求；下一次提交重新读取配置。
+        if getattr(self, "reload_config", False):
+            self.config = RuntimeSettingsService().effective()
+        # 停止新提交时仍允许 run_update_cycle 领取既有批次结果。
+        if not self.config["enabled"]:
+            log_event(logger, logging.INFO, "llm_submission_disabled")
+            count_metric("submission_disabled")
+            return
         # 1. 获取数据
         cycle_started_at = time.monotonic()
-        effective_limit = limit if limit is not None else DEFAULT_SUBMISSION_LIMIT
+        effective_limit = limit if limit is not None else self.config["submission_limit"]
         if effective_limit == -1:
             effective_limit = None
         rows, ids = self.repo.get_pending_articles(limit=effective_limit)
@@ -195,7 +202,10 @@ class LLMService:
         )
         
         # 4. 更新状态
-        self.repo.mark_articles_as_submitted(ids, batch_id)
+        self.repo.mark_articles_as_submitted(ids, batch_id, connection=self.config)
+        count_metric("submitted", len(ids))
+        count_metric("batches_submitted")
+        batch_status(batch_id, "submitted")
         log_event(logger, logging.INFO, "llm_submission_completed", batch_id=batch_id, elapsed_secs=time.monotonic() - cycle_started_at)
 
     def run_update_cycle(self, timeout_secs=600):
@@ -203,14 +213,25 @@ class LLMService:
         cycle_started_at = time.monotonic()
         active_batches = self.repo.get_active_batch_ids()
         log_event(logger, logging.INFO, "llm_update_started", active_batch_count=len(active_batches))
-        for batch_id in active_batches:
+        for index, batch_id in enumerate(active_batches):
             batch_started_at = time.monotonic()
-            results = self._fetch_results_from_api(batch_id)
-            if results:
-                # 解析并更新
-                updates = self._parse_results(results) # 返回 [(summary, 'processed', id), ...]
-                self.repo.update_article_summaries(updates)
-                log_event(logger, logging.INFO, "llm_batch_processed", batch_id=batch_id, update_count=len(updates))
+            count_metric("batches_checked")
+            try:
+                status, results = self._fetch_results_from_api(batch_id)
+                if results:
+                    updates = self._parse_results(results)
+                    updated_count = self.repo.update_article_summaries(updates, batch_id=batch_id)
+                    count_metric("summaries_updated", updated_count)
+                if status in ("completed", "failed", "expired", "cancelled"):
+                    # 终态批次不会再产生新结果；失败文章回到待提交，成功摘要保持不变。
+                    remaining = self.repo.clear_batch_llm_status(batch_id)
+                    if remaining or status != "completed":
+                        count_metric("batches_failed")
+            except Exception:
+                # 某份旧凭据失效不能阻止其他服务商的批次收尾，也不把 SDK 错误回显。
+                count_metric("batches_failed")
+                batch_status(batch_id, "connection_error")
+                logger.error("event=llm_batch_update_failed batch_id=%s", batch_id)
             batch_elapsed = time.monotonic() - batch_started_at
             log_event(
                 logger,
@@ -219,8 +240,11 @@ class LLMService:
                 batch_id=batch_id,
                 elapsed_secs=batch_elapsed,
             )
-            if time.monotonic() - cycle_started_at >= timeout_secs:
-                log_event(logger, logging.WARNING, "llm_update_cycle_timeout", elapsed_secs=time.monotonic() - cycle_started_at)
+            unchecked = len(active_batches) - index - 1
+            elapsed = time.monotonic() - cycle_started_at
+            if unchecked and elapsed >= timeout_secs:
+                count_metric("batches_unchecked", unchecked)
+                log_event(logger, logging.WARNING, "llm_update_cycle_timeout", elapsed_secs=elapsed, unchecked=unchecked)
                 break
         log_event(logger, logging.INFO, "llm_update_completed", elapsed_secs=time.monotonic() - cycle_started_at)
 
@@ -243,14 +267,14 @@ class LLMService:
                 "method": "POST",
                 "url": "/v1/chat/completions",
                 "body": {
-                    "model": "qwen-plus",
+                    "model": self.config["model"],
                     "messages": [
                         {"role": "system", "content": PROMPT},
                         {"role": "user", "content": abstract}
                     ],
                     "response_format":{"type": "json_object"},
-                    "temperature": 0.25,
-                    "top_p": 0.7
+                    "temperature": self.config["temperature"],
+                    "top_p": self.config["top_p"]
                 }
             }
             jsons.append(json.dumps(entry, ensure_ascii=False))
@@ -260,63 +284,57 @@ class LLMService:
 
     def _submit_to_api(self, batch_file):
         """提交批处理任务并记录 ID"""
-        file_info = self.app.files.create(file=("batch_input.jsonl", batch_file), purpose="batch")
-        log_event(logger, logging.INFO, "llm_input_file_uploaded", file_id=file_info.id)
-        batch_job = self.app.batches.create(
-            input_file_id=file_info.id,
-            endpoint="/v1/chat/completions",
-            completion_window="24h"
-        )
-        log_event(logger, logging.INFO, "llm_batch_created", batch_id=batch_job.id, input_file_id=file_info.id)
-
+        with self.api_client(self.config) as client:
+            file_info = client.files.create(file=("batch_input.jsonl", batch_file), purpose="batch")
+            batch_job = client.batches.create(input_file_id=file_info.id,
+                endpoint="/v1/chat/completions", completion_window="24h")
         return batch_job.id
-    
-    def _fetch_results_from_api(self, batch_id):
-        """从 API 获取批处理结果"""
-        batch = self.app.batches.retrieve(batch_id)
-        if batch.status == "completed":
-            if batch.output_file_id:
-                log_event(logger, logging.INFO, "llm_batch_result_download_started", batch_id=batch_id, output_file_id=batch.output_file_id)
-                return self.app.files.content(batch.output_file_id).text
-            else:
-                log_event(logger, logging.ERROR, "llm_batch_completed_missing_output", batch_id=batch_id)
-                self.repo.clear_batch_llm_status(batch_id)
-                return None
-        elif batch.status in ["failed", "expired", "cancelled"]:
-            self.repo.clear_batch_llm_status(batch_id)
-            log_event(logger, logging.ERROR, "llm_batch_terminal_error", batch_id=batch_id, status=batch.status)
-            return None
-        log_event(logger, logging.INFO, "llm_batch_still_running", batch_id=batch_id, status=batch.status)
-        return None # 仍在处理中
 
+    def _fetch_results_from_api(self, batch_id):
+        """旧批次只向原服务商领取，不使用当前的新地址或新密钥。"""
+        from services.llm_connections import decrypt_connection
+        record = self.repo.get_batch_connection(batch_id)
+        config = self.config
+        remote_id = batch_id
+        if record is not None:
+            config = decrypt_connection(record["encrypted_connection"])
+            remote_id = record["remote_batch_id"]
+        with self.api_client(config) as client:
+            batch = client.batches.retrieve(remote_id)
+            known = ("validating", "failed", "in_progress", "finalizing", "completed", "expired", "cancelling", "cancelled")
+            status = batch.status if batch.status in known else "unknown"
+            batch_status(remote_id, status)
+            if status == "completed" and batch.output_file_id:
+                return status, client.files.content(batch.output_file_id).text
+        return status, None
 
     def _parse_results(self, res_jsonl):
         """解析 API 返回的结果"""
-        summaries = []
-        result_ids = []
-        with jsonlines.Reader(io.StringIO(res_jsonl.strip())) as reader:
-            for data in reader:
+        updates = []
+        for line in res_jsonl.splitlines():
+            try:
+                data = json.loads(line)
+                if not isinstance(data, dict) or not isinstance(data.get("response"), dict):
+                    continue
                 custom_id = data.get("custom_id")
-                content_raw = data.get("response", {}).get("body", {}).get("choices", [{}])[0].get("message", {}).get("content")
-                
-                if content_raw and custom_id:
-                    try:
-                        # 解析内层 JSON 字符串为 Python 字典
-                        parsed_content = json.loads(content_raw, strict=False)
-                        clean_content = json.dumps(parsed_content, ensure_ascii=False)
-                        
-                        summaries.append(clean_content)
-                        result_ids.append(custom_id)
-                        log_event(logger, logging.DEBUG, "llm_result_parsed", article_id=custom_id, parsed_json=True)
-                    except json.JSONDecodeError as e:
-                        logger.exception("event=llm_result_parse_failed article_id=%s detail=%s", custom_id, e)
-                        summaries.append(content_raw)
-                        result_ids.append(custom_id)
-
-        # 返回 [(summary, 'processed', id), ...]
-        updates = [(summaries[i], "processed", result_ids[i]) for i in range(len(result_ids))]
-        log_event(logger, logging.INFO, "llm_results_parsed", update_count=len(updates))
+                if not isinstance(custom_id, str) or not custom_id.isascii() or not custom_id.isdigit():
+                    continue
+                article_id = int(data["custom_id"])
+                if not 1 <= article_id <= 2147483647:
+                    continue
+                response = data["response"]
+                if response.get("status_code", 200) != 200:
+                    continue
+                raw = response["body"]["choices"][0]["message"]["content"]
+                summary = json.loads(raw)
+                if not isinstance(summary, dict) or article_id < 1:
+                    continue
+                updates.append((json.dumps(summary, ensure_ascii=False), "processed", article_id))
+            except (ValueError, TypeError, KeyError, IndexError):
+                # 错误行不会存成成功摘要，终态收尾会将对应文章重新排队。
+                continue
         return updates
+
 
 if __name__ == "__main__":
     service = LLMService()

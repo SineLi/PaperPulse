@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="demo-notice">这里显示程序支持的映射，不代表远端站点当前可访问。到期刊管理页选择期刊后，可手动发起抓取。</div>
+<section class="panel"><div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>出版商</th><th>抓取器</th><th>期刊数</th><th>已启用</th></tr></thead><tbody>
+{% for item in fetchers %}<tr><td>{{ item.publisher }}</td><td class="font-monospace">{{ item.fetcher }}</td><td>{{ item.journal_count }}</td><td>{{ item.enabled_count }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% if unsupported %}<section class="panel mt-3"><div class="panel-heading"><h2>尚无抓取器映射的出版商</h2></div><div class="p-3">{% for item in unsupported %}<span class="d-inline-block me-4 mb-2">{{ item.publisher or '未填写出版商' }}：{{ item.journal_count }} 本</span>{% endfor %}</div></section>{% endif %}
+{% endblock %}

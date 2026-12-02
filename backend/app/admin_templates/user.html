@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-4 mb-3"><h2 class="mb-3">账号信息</h2><dl class="detail-grid">
+  <dt>ID</dt><dd>{{ target_user.id }}</dd><dt>用户名</dt><dd>{{ target_user.username }}</dd><dt>邮箱</dt><dd>{{ target_user.email }}</dd>
+  <dt>当前角色</dt><dd>{{ {0:'已封禁',1:'普通用户',2:'VIP',3:'管理员'}[target_user.role] }}</dd>
+  <dt>注册时间</dt><dd>{{ target_user.created_at|admin_time }}（UTC+8）</dd>
+  <dt>订阅 / 收藏 / 已读</dt><dd>{{ target_user.subscription_count }} / {{ target_user.favorite_count }} / {{ target_user.read_count }}</dd>
+</dl></section>
+<section class="panel p-4"><h2 class="mb-3">角色与封禁</h2>
+  {% if target_user.id == user.id %}<p class="text-secondary">当前登录管理员不能修改自己的角色。</p>{% else %}
+  <form id="user-role-form" method="post" action="/admin/api/users/{{ target_user.id }}/role" data-user-id="{{ target_user.id }}" data-username="{{ target_user.username }}" data-expected-role="{{ target_user.role }}">
+    <label class="form-label" for="new-role">调整为</label>
+    <div class="d-flex gap-2 flex-wrap"><select class="form-select form-select-sm role-select" id="new-role" name="role">{% for value, label in [(1,'普通用户（解封）'),(2,'VIP（解封）'),(3,'管理员'),(0,'封禁账号')] %}<option value="{{ value }}" {% if target_user.role == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><button class="btn btn-primary btn-sm" type="submit">保存角色</button></div>
+  </form>
+  <p class="small text-secondary mt-3 mb-0">封禁会阻止现有 App 会话继续访问。解封后，尚未过期的访问令牌可恢复使用。管理员可以访问本管理面板，所有变更都会写入操作记录。</p>
+  {% endif %}
+  <a class="btn btn-outline-secondary btn-sm mt-3" href="/admin/users">返回用户列表</a>
+</section>
+{% endblock %}

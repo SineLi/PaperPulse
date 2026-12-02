@@ -239,3 +239,4 @@ frontend_app/android/key.properties
 frontend_app/android/keystores/
 .env.compose
 backend/media/
+backend/data/

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理员登录 · PaperPulse</title>
+  <link rel="stylesheet" href="{{ url_for('admin-static', path='bootstrap.min.css') }}">
+  <link rel="stylesheet" href="{{ url_for('admin-static', path='admin.css') }}">
+  <script src="{{ url_for('admin-static', path='login.js') }}" defer></script>
+</head>
+<body>
+  <main class="login-container">
+    <a class="brand mb-4" href="/admin"><span class="brand-mark">P</span> PaperPulse</a>
+    <section class="panel p-4">
+      <h1 class="mb-2">管理员登录</h1>
+      <p class="text-secondary mb-4">使用已有管理员账号进入工作台。</p>
+      <div id="feedback" role="alert" aria-live="polite" hidden></div>
+      <form id="admin-login-form" method="post" action="/admin/session/login">
+        <div class="mb-3"><label for="username" class="form-label">用户名或邮箱</label><input id="username" name="username" class="form-control" autocomplete="username" maxlength="200" required autofocus></div>
+        <div class="mb-4"><label for="password" class="form-label">密码</label><input id="password" name="password" type="password" class="form-control" autocomplete="current-password" minlength="8" maxlength="1024" required></div>
+        <button class="btn btn-primary w-100" type="submit" id="login-submit">登录</button>
+      </form>
+      <noscript><p class="text-danger mt-3">登录需要启用 JavaScript。</p></noscript>
+    </section>
+    <p class="small text-secondary mt-3">只有管理员角色可以进入；会话在一小时后过期。</p>
+  </main>
+</body>
+</html>

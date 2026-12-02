@@ -56,7 +56,7 @@ class UserService:
                 row = conn.execute(
                     text(
                         """
-                        SELECT id, username, email, password_hash
+                        SELECT id, username, email, password_hash, role
                         FROM users
                         WHERE lower(email) = lower(:login)
                         """
@@ -67,7 +67,7 @@ class UserService:
                 row = conn.execute(
                     text(
                         """
-                        SELECT id, username, email, password_hash
+                        SELECT id, username, email, password_hash, role
                         FROM users
                         WHERE username = :login
                         """
@@ -76,6 +76,8 @@ class UserService:
                 ).mappings().first()
 
             if not row or not verify_password(password, row["password_hash"]):
+                raise ValueError("Invalid credentials")
+            if row["role"] == 0:
                 raise ValueError("Invalid credentials")
 
             return {"id": int(row["id"]), "username": row["username"], "email": row["email"]}

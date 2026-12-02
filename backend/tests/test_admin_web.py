@@ -1,0 +1,339 @@
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from app.routers.admin import router as api_router
+from app.routers.admin_session import router as session_router
+from app.routers.admin_web import router as web_router
+from app.routers.admin_settings import router as settings_router
+from app.routers.admin_journal_import import router as import_router
+from tests.admin_support import AdminDatabaseTestCase
+from tests.test_admin_session import MemoryRedis
+from services.admin_cache import AdminCacheService
+from services.image_service import ImageService
+from tempfile import TemporaryDirectory
+
+WEB_PATHS = [
+    "/admin", "/admin/journals", "/admin/journals/1", "/admin/articles",
+    "/admin/articles/10", "/admin/fetchers", "/admin/runs", "/admin/audit",
+    "/admin/users", "/admin/users/2", "/admin/image-cache", "/admin/journals/new",
+    "/admin/journals/1/edit", "/admin/settings", "/admin/journals/import",
+    "/admin/settings/mail", "/admin/settings/crawler", "/admin/settings/environment", "/admin/llm",
+]
+
+
+class AdminWebTests(AdminDatabaseTestCase):
+    def setUp(self):
+        super().setUp()
+        app = FastAPI()
+        app.include_router(api_router)
+        app.include_router(session_router)
+        app.include_router(web_router)
+        app.include_router(settings_router)
+        app.include_router(import_router)
+        app.mount("/admin/static", StaticFiles(directory=Path(__file__).resolve().parents[1] / "app/admin_static"), name="admin-static")
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        redis_patch = patch("services.admin_session.get_client", return_value=MemoryRedis())
+        redis_patch.start()
+        self.addCleanup(redis_patch.stop)
+        login_patch = patch("app.routers.admin_session.user_service.login", return_value={"id": 1})
+        login_patch.start()
+        self.addCleanup(login_patch.stop)
+        import_patch = patch("services.admin_journal_import.get_client", return_value=MemoryRedis())
+        import_patch.start()
+        self.addCleanup(import_patch.stop)
+
+    def login(self):
+        csrf = self.client.get("/admin/session/csrf").json()["csrf_token"]
+        response = self.client.post("/admin/session/login", json={
+            "username": "admin", "password": "test-password", "csrf_token": csrf,
+        })
+        self.assertEqual(response.status_code, 200)
+        return response.json()["csrf_token"]
+
+    def test_all_pages_redirect_unauthenticated_browsers_to_login(self):
+        for path in WEB_PATHS:
+            response = self.client.get(path, follow_redirects=False)
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["location"], "/admin/login")
+        self.assertEqual(self.client.get("/admin/login").status_code, 200)
+        self.assertEqual(self.client.get("/admin/static/bootstrap.min.css").status_code, 200)
+
+    def test_all_views_render_real_fixture_data_and_avoid_demo_controls(self):
+        self.login()
+        for path in WEB_PATHS:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertNotIn("重置演示数据", response.text)
+                self.assertNotIn("模拟抓取", response.text)
+                self.assertNotIn("must-not-leak", response.text)
+        self.assertIn("Ready paper", self.client.get("/admin/articles").text)
+        self.assertIn("中文摘要", self.client.get("/admin/articles/10").text)
+
+    def test_template_search_empty_state_and_out_of_range_pages(self):
+        self.login()
+        response = self.client.get("/admin/journals?q=Nature")
+        self.assertIn('选择 Nature', response.text)
+        self.assertNotIn('选择 Science', response.text)
+        self.assertIn("没有符合条件的期刊", self.client.get("/admin/journals?q=missing").text)
+        self.assertIn("第 1 / 1 页", self.client.get("/admin/journals?page=100").text)
+        self.assertIn("没有符合条件的文章", self.client.get("/admin/articles?summary_state=ready&q=missing").text)
+
+    def test_mutation_is_visible_after_server_render(self):
+        csrf = self.login()
+        response = self.client.post("/admin/api/journals/crawler-mode", json={
+            "ids": [1], "mode": "disabled",
+        }, headers={"X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("强制停用", self.client.get("/admin/journals/1").text)
+        self.assertIn("设置抓取模式", self.client.get("/admin/audit").text)
+
+    def test_untrusted_article_content_is_escaped_and_links_validated(self):
+        self.login()
+        with self.connection() as conn:
+            conn.execute(text("""
+                UPDATE articles SET title = :title, llm_summary = :summary, link = :link WHERE id = 10
+            """), {"title": "<script>alert(1)</script>", "summary": "<img src=x onerror=alert(2)>", "link": "javascript:alert(3)"})
+        response = self.client.get("/admin/articles/10")
+        self.assertNotIn("<script>alert(1)</script>", response.text)
+        self.assertIn("&lt;script&gt;", response.text)
+        self.assertNotIn('href="javascript:', response.text)
+        self.assertNotIn('<img src=x', response.text)
+        with self.connection() as conn:
+            conn.execute(text("UPDATE articles SET link = 'https://[' WHERE id = 10"))
+        self.assertEqual(self.client.get("/admin/articles/10").status_code, 200)
+
+    def test_large_id_is_rejected_before_database_query(self):
+        self.login()
+        self.assertEqual(self.client.get("/admin/journals/99999999999999").status_code, 422)
+        self.assertEqual(self.client.get("/admin/articles/99999999999999").status_code, 422)
+
+    def test_user_search_roles_and_self_protection_in_template(self):
+        self.login()
+        response = self.client.get("/admin/users?q=normal&role=1")
+        self.assertIn('href="/admin/users/2"', response.text)
+        self.assertNotIn('href="/admin/users/3"', response.text)
+        self.assertIn("不能修改自己的角色", self.client.get("/admin/users/1").text)
+        self.assertIn('id="user-role-form"', self.client.get("/admin/users/2").text)
+        self.assertIn("没有符合条件的用户", self.client.get("/admin/users?q=missing").text)
+        self.assertEqual(self.client.get("/admin/users?role=wrong").status_code, 422)
+        self.assertIn("第 1 / 1 页", self.client.get("/admin/users?page=100").text)
+
+    def test_user_role_cookie_csrf_and_audit_rendering(self):
+        csrf = self.login()
+        path = "/admin/api/users/2/role"
+        payload = {"role": 0, "expected_role": 1}
+        self.assertEqual(self.client.patch(path, json=payload).status_code, 403)
+        response = self.client.patch(path, json=payload, headers={"X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 200)
+        audit = self.client.get("/admin/audit").text
+        self.assertIn("变更用户角色", audit)
+        self.assertIn("用户 2 · normal", audit)
+        self.assertIn("封禁", self.client.get("/admin/users/2").text)
+
+    def test_scheduler_controls_require_csrf_and_render_final_state(self):
+        csrf = self.login()
+        path = "/admin/api/scheduler/pause"
+        self.assertEqual(self.client.post(path, json={"expected_revision": 0}).status_code, 403)
+        response = self.client.post(path, json={"expected_revision": 0}, headers={"X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["state"], "paused")
+        page = self.client.get("/admin/runs").text
+        self.assertIn("继续调度", page)
+        self.assertIn("已暂停", page)
+        response = self.client.post("/admin/api/scheduler/resume", json={"expected_revision": 1}, headers={"X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 200)
+        response = self.client.post(path, json={"expected_revision": 0}, headers={"X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 409)
+        audit = self.client.get("/admin/audit").text
+        self.assertIn("暂停调度", audit)
+        self.assertIn("继续调度", audit)
+
+    def test_cache_monitor_shows_db_and_file_disagreement(self):
+        self.login()
+        with self.connection() as conn:
+            conn.execute(text("UPDATE articles SET graphical_abstract = 'https://example.invalid/image', ga_cache_status = 'cached' WHERE id = 10"))
+        with TemporaryDirectory() as directory:
+            monitor = AdminCacheService(ImageService(media_root=directory))
+            with patch("app.routers.admin_web.image_cache", monitor):
+                response = self.client.get("/admin/image-cache?state=cached")
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("文件缺失 1 篇", response.text)
+                self.assertIn("文件缺失", response.text)
+                self.assertIn("已缓存标记", response.text)
+                response = self.client.get("/admin/image-cache?q=missing")
+                self.assertIn("没有符合条件的图片缓存记录", response.text)
+
+    def test_new_cookie_writes_require_csrf(self):
+        self.login()
+        cases = [
+            ("POST", "/admin/api/journals", {"name": "csrf test"}),
+            ("PUT", "/admin/api/journals/1", {"name": "csrf test", "expected_updated_at": "2000-01-01T00:00:00Z"}),
+            ("DELETE", "/admin/api/journals/1", {"name_confirmation": "Nature", "expected_updated_at": "2000-01-01T00:00:00Z"}),
+            ("PUT", "/admin/api/settings/llm", {"expected_revision": 0, "base_url": "https://example.invalid/v1", "model": "test"}),
+            ("POST", "/admin/api/settings/llm/reset", {"expected_revision": 0}),
+            ("POST", "/admin/api/settings/llm/test", {}),
+            ("POST", "/admin/api/journal-import/confirm", {"token": "a" * 43}),
+            ("POST", "/admin/api/journal-import/preview", {}),
+            ("PUT", "/admin/api/settings/mail", {"expected_revision": 0}),
+            ("PUT", "/admin/api/settings/crawler", {"expected_revision": 0}),
+            ("POST", "/admin/api/settings/mail/reset", {"expected_revision": 0}),
+            ("POST", "/admin/api/settings/crawler/reset", {"expected_revision": 0}),
+            ("POST", "/admin/api/settings/mail/test", {}),
+        ]
+        for method, path, body in cases:
+            with self.subTest(path=path, method=method):
+                self.assertEqual(self.client.request(method, path, json=body).status_code, 403)
+
+    def test_journal_form_and_settings_show_saved_data_without_key(self):
+        csrf = self.login()
+        headers = {"X-Admin-CSRF": csrf}
+        response = self.client.post("/admin/api/journals", json={"name": "Editable journal", "impact_factor": 8.5}, headers=headers)
+        self.assertEqual(response.status_code, 201, response.text)
+        journal = response.json()
+        edit = self.client.get("/admin/journals/" + str(journal["id"]) + "/edit")
+        self.assertIn('value="Editable journal"', edit.text)
+        self.assertIn('value="8.5"', edit.text)
+        self.assertIn('id="journal-delete-form"', edit.text)
+        with self.connection() as conn:
+            conn.execute(text("UPDATE articles SET llm_status = NULL"))
+        with patch.dict("os.environ", {"JWT_SECRET": "web-test-root"}):
+            response = self.client.put("/admin/api/settings/llm", json={
+                "expected_revision": 0, "base_url": "https://example.invalid/v1", "model": "saved-model", "api_key": "private-web-test-key",
+            }, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            page = self.client.get("/admin/settings")
+        self.assertIn('value="saved-model"', page.text)
+        self.assertIn('id="api_key" name="api_key" autocomplete="new-password" maxlength="4096" value=""', page.text)
+        self.assertNotIn("private-web-test-key", page.text)
+        self.assertIn("声明但未接入", self.client.get("/admin/settings/environment").text)
+        self.assertIn("新增期刊", self.client.get("/admin/audit").text)
+        self.assertIn("更新 LLM 配置", self.client.get("/admin/audit").text)
+
+    def test_writing_forms_never_fall_back_to_query_string_submission(self):
+        self.login()
+        self.assertIn('id="admin-login-form" method="post" action="/admin/session/login"', self.client.get("/admin/login").text)
+        for path, form_id in (("/admin/journals/new", "journal-form"), ("/admin/journals/1/edit", "journal-delete-form"), ("/admin/settings", "llm-settings-form"), ("/admin/journals/import", "journal-import-form")):
+            with self.subTest(path=path):
+                page = self.client.get(path).text
+                self.assertIn('id="' + form_id + '" method="post"', page)
+                self.assertIn('/admin/static/production.js?v=', page)
+
+    def test_csv_upload_preview_confirm_and_audit_with_cookie_session(self):
+        csrf = self.login()
+        page = self.client.get("/admin/journals/import")
+        self.assertIn('id="csv-confirm" disabled', page.text)
+        self.assertIn("未提供的列保留原值", page.text)
+        content = b"name,if,sci\nNature,8.5,4\nImported journal,5.1,3\n"
+        path = "/admin/api/journal-import/preview"
+        self.assertEqual(self.client.post(path, content=content, headers={"Content-Type": "text/csv"}).status_code, 403)
+        response = self.client.post(path, content=content, headers={"Content-Type": "text/csv", "X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 200, response.text)
+        token = response.json()["token"]
+        response = self.client.post("/admin/api/journal-import/confirm", json={"token": token}, headers={"X-Admin-CSRF": csrf})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("Imported journal", self.client.get("/admin/journals").text)
+        self.assertIn("Q4", self.client.get("/admin/journals/1").text)
+        self.assertIn('value="4" selected', self.client.get("/admin/journals/1/edit").text)
+        audit = self.client.get("/admin/audit").text
+        self.assertIn("CSV 批量导入期刊", audit)
+        self.assertIn("新增 1 · 更新 1 · 未变化 0", audit)
+
+    def test_five_primary_menus_and_context_tabs_keep_deep_links(self):
+        self.login()
+        for path, primary in (("/admin/articles/10", "/admin/journals"), ("/admin/runs", "/admin/runs"), ("/admin/settings/mail", "/admin/settings"), ("/admin/audit", "/admin/settings")):
+            with self.subTest(path=path):
+                page = self.client.get(path).text
+                self.assertEqual(page.count('class="nav-item '), 5)
+                self.assertIn('href="' + primary + '" class="nav-item active"', page)
+                self.assertIn('aria-label="当前栏目页签"', page)
+        page = self.client.get("/admin/settings/mail").text
+        self.assertIn('class="section-tab active" href="/admin/settings/mail"', page)
+        for path in ("/admin/settings/mail", "/admin/settings/crawler"):
+            page = self.client.get(path).text
+            self.assertIn('id="operational-settings-form" method="post"', page)
+            self.assertIn('autocomplete="new-password" value=""', page)
+            self.assertIn('/admin/static/admin.css?v=', page)
+
+    def test_home_focuses_recent_results_and_llm_has_dedicated_task_page(self):
+        from db.job_runs import JobRunRepository
+        repository = JobRunRepository()
+        repository.start("recent-fetch", "article_fetch", "manual")
+        repository.finish("recent-fetch", "partial", {"articles_added": 7, "articles_blocked": 2, "journals": 3}, "部分受阻")
+        repository.start("recent-llm", "llm_submission", "scheduler")
+        repository.finish("recent-llm", "finished", {"submitted": 8, "batches_submitted": 1}, None)
+        self.login()
+        page = self.client.get("/admin").text
+        self.assertIn("上一轮文章同步", page)
+        self.assertIn("部分模块需要关注", page)
+        self.assertIn("文章同步 · 部分未完成", page)
+        self.assertIn("调度器 · 未启用", page)
+        self.assertIn("近 24 小时新增缓存图片", page)
+        self.assertNotIn("期刊总数", page)
+        self.assertNotIn("注册用户", page)
+        self.assertIn("部分受阻", page)
+        page = self.client.get("/admin/llm").text
+        self.assertIn("LLM 提交", page)
+        self.assertIn("batch-123", page)
+        self.assertIn("提交 8 篇", page)
+
+    def test_home_status_distinguishes_healthy_and_paused(self):
+        from db.job_runs import JobRunRepository
+        repository = JobRunRepository()
+        self.login()
+        for kind in ("article_fetch", "image_cache", "llm_submission", "llm_update"):
+            repository.start(kind, kind, "scheduler")
+            repository.finish(kind, "finished", {}, None)
+        with patch.dict("os.environ", {"LM_API_KEY": "test-only-key"}):
+            with patch("scheduler.runtime_status", return_value={
+                "enabled": True, "work_active": False, "cycle_waiting": False, "next_run_at": None,
+            }):
+                self.assertIn("近期运行正常", self.client.get("/admin").text)
+                with self.connection() as conn:
+                    conn.execute(text("UPDATE admin_scheduler_control SET paused = TRUE WHERE id = 1"))
+                page = self.client.get("/admin").text
+                self.assertIn("调度器已暂停", page)
+                self.assertNotIn("近期运行正常", page)
+
+    def test_image_results_distinguish_empty_queue_and_existing_files(self):
+        from db.job_runs import JobRunRepository
+        repository = JobRunRepository()
+        repository.start("image-result", "image_cache", "scheduler")
+        repository.finish("image-result", "partial", {
+            "images_candidates": 8, "images_queued": 4, "images_added": 2, "images_ready": 3,
+            "images_failed": 1, "cancelled": 1, "images_no_source": 1,
+        }, None)
+        repository.start("image-empty", "image_cache", "scheduler")
+        repository.finish("image-empty", "finished", {"images_candidates": 0}, None)
+        repository.start("fetch-result", "article_fetch", "manual")
+        repository.finish("fetch-result", "finished", {"articles_added": 17}, None)
+        self.login()
+        page = self.client.get("/admin/runs?kind=image_cache").text
+        self.assertIn("已有文件 1 张", page)
+        self.assertIn("入队未执行 1 张", page)
+        self.assertIn("本轮没有可处理的图片", page)
+        self.assertNotIn("新增 17 篇", page)
+        self.assertIn("上一轮图片回填", self.client.get("/admin").text)
+
+    def test_operational_form_saves_cookie_values_and_audit_without_secret_echo(self):
+        csrf = self.login()
+        with patch.dict("os.environ", {"JWT_SECRET": "web-operation-test-root"}):
+            response = self.client.put("/admin/api/settings/mail", json={
+                "expected_revision": 0, "server": "smtp.example.com", "password": "private-web-mail",
+            }, headers={"X-Admin-CSRF": csrf})
+            self.assertEqual(response.status_code, 200, response.text)
+            page = self.client.get("/admin/settings/mail").text
+            self.assertIn('value="smtp.example.com"', page)
+            self.assertIn("已加密保存", page)
+            self.assertNotIn("private-web-mail", page)
+        self.assertIn("更新邮件配置", self.client.get("/admin/audit").text)
+        inventory = self.client.get("/admin/settings/environment").text
+        self.assertNotIn("适合后续接入", inventory)
+        self.assertIn("保留部署环境", inventory)

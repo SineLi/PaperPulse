@@ -12,6 +12,13 @@
 - 多个期刊抓取器
 - 基于 OpenAI 兼容接口的批量摘要任务
 - 自动缓存文章图片
+- 管理员工作台（`/admin`）：期刊增删改、CSV 批量导入与抓取模式、LLM API 配置、文章查询、图片缓存监视、用户管理、手动抓取与操作记录
+
+管理面板使用已有管理员账号，主菜单为总览、内容管理、用户管理、采集任务和系统设置。
+系统设置支持 LLM、SMTP、抓取参数、文章/图片并发及浏览器池容量；配置与验证边界见 [ADMIN_PANEL.md](ADMIN_PANEL.md)。
+首次配置、备份恢复和近期运行统计见 [INITIAL_SETUP.md](INITIAL_SETUP.md)。
+采集任务支持暂停/继续，并保留暂停状态；抓取与性能参数在暂停且当前步骤收尾后保存，
+LLM/邮件按次读取，启动基础配置仍需重启整个后端。
 
 ## 环境要求
 
@@ -36,9 +43,18 @@ python -m pip install -r requirements.txt
 
 ## 环境变量
 
-`run.py` 会自动加载同目录下的 `.env` 文件。 你可以复制 `.env.example` 并修改其中的值来配置环境。
+新安装可以不创建 `.env`。启动后打开 `/setup`，输入终端中的一次性安装码，
+检查 PostgreSQL/Redis 连接并创建管理员；登录后在系统设置配置 LLM、邮件和抓取参数。
+配套 Docker 已提供数据库和 Redis 连接；直接运行时可在向导填写已有服务的连接。
 
-必需变量:
+启动连接、根密钥和安装身份保存在 `data/bootstrap.json`；可用 `PAPERPULSE_DATA_DIR`
+指定持久化目录。请将此目录与数据库一起备份。已保存的连接优先于部署默认连接，
+根密钥重启后复用，不会重新生成；环境根密钥与保存值不一致时拒绝启动。
+
+旧部署可以继续使用 `.env`，`run.py` 会自动加载；首次升级沿用原 JWT_SECRET 和管理员，
+自动跳过向导。下面的环境配置仍支持高级部署及旧部署迁移。
+
+首次启动可预先提供的基础变量（也可交给向导和自动生成）:
 
 ```env
 DATABASE_URL=postgresql+psycopg://paperpulse:paperpulse@127.0.0.1:5432/paperpulse
@@ -51,12 +67,18 @@ JWT_SECRET=replace-with-a-random-secret
 ```env
 LLM_BASE_URL=https://your-openai-compatible-endpoint
 LM_API_KEY=your-llm-key
+LLM_MODEL=qwen-plus
+LLM_HTTP_TIMEOUT_SECS=120
+LLM_SUBMISSION_LIMIT=-1
 Elsevier_KEY=your-elsevier-key
 SMTP_SERVER=smtp.example.com
 SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_TIMEOUT_SECS=20
 SMTP_USERNAME=your-smtp-user
 SMTP_KEY=your-smtp-password
 SOURCE_EMAIL=donotreply@example.com
+# 当前 CORS 中间件尚未读取 CORS_ORIGINS；不能用该变量限制跨域来源
 CORS_ORIGINS=https://app.example.com,https://admin.example.com
 DB_CONNECT_TIMEOUT_SECS=10
 DB_POOL_TIMEOUT_SECS=10
@@ -115,11 +137,13 @@ docker compose up -d postgres redis
 
 ```powershell
 cd backend
-Copy-Item .env.example .env
 docker compose up -d
 ```
-注意：启动前请在 `.env` 文件中配置好环境变量。
+首次启动打开 `http://localhost:8000/setup`，从 `docker compose logs backend` 获取安装码。
+`.env` 为可选文件；Compose 需要支持可选 `env_file`（Docker Compose 2.24+）。
+`paperpulse_appdata` 保存根密钥及启动配置，`paperpulse_media` 保存图片缓存。
 默认会拉取 `docker-compose.yml` 中配置的后端镜像；如需覆盖镜像版本，可设置 `BACKEND_IMAGE` 环境变量。
+本分支尚未发布新镜像；测试新增功能时需使用本地源码构建的镜像或直接运行源码。
 项目 Dockerfile 已将 Patchright 与 Xvfb 配套：容器由 `xvfb-run` 提供虚拟显示，并以
 `BROWSER_HEADLESS=0` 启动 Chromium。这里的浏览器仍运行在没有物理屏幕的服务器中，
 但 Chromium 使用有头渲染路径。
@@ -134,7 +158,7 @@ python run.py
 默认行为:
 
 - 加载 `.env`
-- 检查必需环境变量
+- 加载持久化启动配置；新安装进入向导，完成后切换到正常应用
 - 探测 PostgreSQL 连通性
 - 探测 Redis 连通性
 - 执行 `alembic upgrade head`
@@ -275,7 +299,7 @@ Elsevier 的详情 API 还需要先设置 `$env:Elsevier_KEY`。可用
 
 ### 启动时报 `DATABASE_URL is not set`
 
-先配置 `DATABASE_URL`，再执行 `python run.py`。
+通过统一入口 `python run.py` 的首次配置向导填写数据库连接，或预先提供 `DATABASE_URL`。
 
 ### 启动时报 Redis 初始化失败
 

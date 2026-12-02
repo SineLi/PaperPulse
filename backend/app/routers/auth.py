@@ -4,7 +4,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, status
 from jose.exceptions import JWTError
 
-from app.core.auth_dependency import get_current_token_payload
+from app.core.auth_dependency import get_current_token_payload, require_active_user
 from app.core.security import (
     consume_refresh_token,
     create_access_token,
@@ -37,6 +37,7 @@ def _normalize_retry_after(ttl: int) -> int | None:
 
 
 def _issue_tokens(user_id: int, session_id: str | None = None) -> TokenResponse:
+    require_active_user(user_id)
     if session_id is None:
         session_id = secrets.token_urlsafe(32)
     access_token = create_access_token(user_id, session_id)
@@ -62,6 +63,7 @@ def refresh_token(req: RefreshRequest):
         session_id = parse_refresh_token(req.refresh_token)
         next_refresh_token = create_refresh_token(session_id)
         user_id, _ = consume_refresh_token(req.refresh_token, next_refresh_token=next_refresh_token)
+        require_active_user(user_id)
         access_token = create_access_token(user_id, session_id)
         return TokenResponse(access_token=access_token, refresh_token=next_refresh_token)
     except JWTError as exc:

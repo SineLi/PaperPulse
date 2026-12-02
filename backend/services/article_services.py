@@ -1,20 +1,19 @@
 import logging
 import asyncio
 import json
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Union, TypedDict
 
 from sqlalchemy import text
 from db.database import get_db_connection
 from services.image_service import ImageService
+from services.job_runs import count_metric
 from utils.logging_utils import log_event
 from utils.task_executor import ImageCacheTask, TaskExecutor
+from services.operational_settings import crawler_settings
 
 
 logger = logging.getLogger(__name__)
-IMAGE_CACHE_EXECUTOR_WORKERS = int(os.getenv("IMAGE_CACHE_EXECUTOR_WORKERS", "2"))
-IMAGE_CACHE_EXECUTOR_TIMEOUT_SECS = float(os.getenv("IMAGE_CACHE_EXECUTOR_TIMEOUT_SECS", "600"))
 IMAGE_CACHE_RETRY_BASE_SECS = 3600
 IMAGE_CACHE_RETRY_MAX_SECS = 86400
 
@@ -128,6 +127,7 @@ class ArticleService:
                 logger.exception("event=article_insert_json_decode_failed detail=%s", e)
                 return
 
+        added_count = 0
         with get_db_connection() as conn:
             journal_names = list({a.get("journal") for a in articles if a.get("journal")})
             journal_map: dict[str, int] = {}
@@ -220,7 +220,10 @@ class ArticleService:
 
                 if insert_result.returns_rows:
                     inserted_rows = [dict(row) for row in insert_result.mappings().all()]
+                    added_count = len(inserted_rows)
                 else:
+                    # executemany 的 RETURNING 可能不可读；rowcount 仍是实际插入量，不能用回查数量代替。
+                    added_count = max(0, insert_result.rowcount)
                     links = [row["link"] for row in data_to_insert]
                     inserted_rows = [
                         dict(row)
@@ -270,6 +273,9 @@ class ArticleService:
                 article_rows=len(data_to_insert),
                 non_article_rows=len(non_article_rows),
             )
+
+        # 事务已提交后才计入本轮新增量，回滚的数据不会出现在面板里。
+        count_metric("articles_added", added_count)
 
     def insert_non_article_entry(self, entry: dict):
         if not entry.get("title") or not entry.get("link") or entry.get("journal_id") is None:
@@ -323,8 +329,10 @@ class ArticleService:
             log_event(logger, logging.INFO, "article_image_backfill_skipped_invalid_limit", limit=limit)
             return result
 
+        # 一批图片任务使用同一份配置，中途保存不会改变当前线程池或时间预算。
+        config = crawler_settings()
         if executor_timeout_secs is None:
-            executor_timeout_secs = IMAGE_CACHE_EXECUTOR_TIMEOUT_SECS
+            executor_timeout_secs = config["image_timeout_secs"]
         if executor_timeout_secs <= 0:
             raise ValueError("executor_timeout_secs must be positive")
 
@@ -358,6 +366,7 @@ class ArticleService:
         cached = 0
         failed = 0
         cancelled = 0
+        downloaded = 0
         skipped = 0
         status_updates: list[dict] = []
         image_tasks: list[ImageCacheTask] = []
@@ -384,7 +393,7 @@ class ArticleService:
 
         if image_tasks:
             # 图片下载会在 TaskExecutor 内转入线程，固定 worker 数限制整批回填并发。
-            executor = TaskExecutor(max_workers=IMAGE_CACHE_EXECUTOR_WORKERS, image_service=self.image_service)
+            executor = TaskExecutor(max_workers=config["image_workers"], image_service=self.image_service)
             executor_task = asyncio.create_task(executor.run(image_tasks))
             try:
                 await asyncio.wait_for(
@@ -410,6 +419,8 @@ class ArticleService:
             # 队列只记录执行结果；数据库状态仍由 service 在全部任务结束后统一更新。
             if task.result and task.result.success:
                 cached += 1
+                if (task.result.data or {}).get("status") != "exists":
+                    downloaded += 1
                 status_updates.append(image_cache_status_update(task.article_id, "cached"))
             elif task.result is None or task.result.cancelled:
                 # 未启动的任务不改状态，也不清除已有失败次数和冷却时间。
@@ -420,6 +431,14 @@ class ArticleService:
                 status_updates.append(image_cache_status_update(task.article_id, "failed", attempts))
 
         self._update_ga_cache_statuses(status_updates)
+        # 候选为本轮查询返回的记录，下载入队后也可能因时间预算用完而未开始。
+        count_metric("images_candidates", scanned)
+        count_metric("images_queued", attempted)
+        count_metric("images_no_source", skipped)
+        count_metric("images_added", downloaded)
+        count_metric("images_ready", cached)
+        count_metric("images_failed", failed)
+        count_metric("cancelled", cancelled)
 
         result = {
             "scanned": scanned,

@@ -52,10 +52,14 @@ services:
     ports:
       - "8000:8000"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - DATABASE_URL=postgresql+psycopg://paperpulse:paperpulse@postgres:5432/paperpulse
       - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - paperpulse_appdata:/app/data
+      - paperpulse_media:/app/media
     networks:
       - paperpulse_network
 
@@ -66,3 +70,5 @@ networks:
 volumes:
   paperpulse_pgdata:
   paperpulse_redisdata:
+  paperpulse_appdata:
+  paperpulse_media:

@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block content %}
+  <p class="small text-secondary">来源：{{ '数据库覆盖' if settings.source == 'database' else '环境默认值' }} · 密钥：{{ {'database':'已加密保存','environment':'由环境提供','missing':'尚未配置'}[settings.secret_source] }}</p>
+  <form id="operational-settings-form" method="post" class="panel settings-form" action="/admin/api/settings/{{ group }}" data-group="{{ group }}" data-revision="{{ settings.revision }}" data-secret-field="{{ secret_field }}">
+    <div class="settings-grid">
+      {% for field in fields %}<div class="settings-field">
+        <label class="form-label" for="{{ field.name }}">{{ field.label }}</label>
+        <input class="form-control" id="{{ field.name }}" name="{{ field.name }}" type="{{ field.type }}" value="{{ settings[field.name] }}" data-setting {% if field.type == 'number' %}min="{{ field.min }}" max="{{ field.max }}" step="{{ field.step }}" required{% else %}maxlength="{{ field.maxlength }}"{% endif %}>
+      </div>{% endfor %}
+      {% if group == 'mail' %}<div class="settings-field"><label class="form-label" for="security">连接加密</label><select class="form-select" id="security" name="security" data-setting><option value="starttls" {% if settings.security == 'starttls' %}selected{% endif %}>STARTTLS（通常端口 587）</option><option value="ssl" {% if settings.security == 'ssl' %}selected{% endif %}>SSL/TLS（通常端口 465）</option></select></div>{% endif %}
+      <div class="settings-field"><label class="form-label" for="runtime-secret">替换 {{ secret_label }}</label><input class="form-control" id="runtime-secret" type="password" name="{{ secret_field }}" maxlength="4096" autocomplete="new-password" value=""><div class="form-text">留空保留；保存后不回显。</div></div>
+      <div class="form-check align-self-center"><input class="form-check-input" type="checkbox" id="clear-runtime-secret" name="clear_secret"><label class="form-check-label" for="clear-runtime-secret">清除数据库密钥，回退环境密钥</label></div>
+    </div>
+    {% if group == 'mail' %}<p class="small text-secondary mt-3">保存后用于下一次发信，不中断已建立的连接。连接检查仅认证，不发送邮件。</p>
+    {% else %}<p class="small text-secondary mt-3">请先在<a href="/admin/runs">采集任务</a>暂停调度并等待收尾，再保存参数；继续后的新批次生效，无需重启服务。未启用定时调度时可在空闲状态保存。User-Agent 仅用于普通 HTTP 回退请求。</p>{% endif %}
+    <div class="d-flex gap-2 flex-wrap"><button class="btn btn-primary" type="submit">保存配置</button>{% if group == 'mail' %}<button class="btn btn-outline-secondary" type="button" id="smtp-test">检查已保存的连接</button>{% endif %}<button class="btn btn-outline-secondary" type="button" id="operational-reset">恢复环境默认值</button></div>
+  </form>
+
+{% endblock %}

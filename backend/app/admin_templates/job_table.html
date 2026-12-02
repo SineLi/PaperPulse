@@ -1,0 +1,19 @@
+<div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>开始时间（UTC+8）</th><th>任务 / 来源</th><th>状态</th><th>结果</th></tr></thead><tbody>
+{% for run in runs %}<tr><td class="text-nowrap">{{ run.started_at|admin_time }}<div class="journal-meta">{% if run.finished_at %}结束 {{ run.finished_at|admin_time }}{% else %}尚未结束{% endif %}</div></td>
+<td>{{ {'article_fetch':'文章同步','image_cache':'图片回填','llm_update':'LLM 结果领取','llm_submission':'LLM 提交'}.get(run.kind, run.kind) }}<div class="journal-meta">{{ {'scheduler':'定时任务','manual':'手动任务','preview':'示例记录'}.get(run.source, run.source) }}</div></td>
+<td class="text-nowrap">{{ {'running':'运行中','finished':'已完成','partial':'部分未完成','failed':'失败','interrupted':'已中断','skipped':'已跳过'}.get(run.state, run.state) }}</td>
+<td>
+{% if run.kind == 'article_fetch' %}
+  新增 {{ run.metrics.get('articles_added',0) }} 篇 · 受阻 {{ run.metrics.get('articles_blocked',0) }} 篇 / {{ run.metrics.get('journals_blocked',0) }} 本 · 失败 {{ run.metrics.get('articles_failed',0) }} 篇 / {{ run.metrics.get('journals_failed',0) }} 次 · 未完成 {{ run.metrics.get('cancelled',0) }} 篇
+{% elif run.kind == 'image_cache' %}
+  {% include 'image_run_result.html' %}
+{% elif run.kind == 'llm_submission' %}
+  提交 {{ run.metrics.get('submitted',0) }} 篇 / {{ run.metrics.get('batches_submitted',0) }} 批{% if run.metrics.get('submission_disabled') %} · 新提交已暂停{% endif %}
+{% else %}
+  检查 {{ run.metrics.get('batches_checked',0) }} 批 · 更新 {{ run.metrics.get('summaries_updated',0) }} 篇 · 失败批次 {{ run.metrics.get('batches_failed',0) }}
+  {% if run.metrics.get('batches_unchecked') %} · 未检查 {{ run.metrics.batches_unchecked }} 批{% endif %}
+{% endif %}
+{% if run.message %}<div class="journal-meta">{{ run.message }}</div>{% endif %}
+{% if run.metrics.get('batches') %}<details class="usage-notes mt-1"><summary>批次明细</summary>{% for batch in run.metrics.get('batches',[]) %}<div class="journal-meta">{{ batch.batch_id }} · {{ batch.status }}</div>{% endfor %}</details>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="empty-state">暂无任务记录</td></tr>{% endfor %}
+</tbody></table></div>

@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-4">
+  <form id="journal-form" method="post" action="/admin/api/journals" data-id="{{ journal.id if journal else '' }}" data-version="{{ journal.updated_at if journal else '' }}">
+    <div class="row g-3">
+      <div class="col-md-8"><label for="name" class="form-label">期刊名称 *</label><input class="form-control" id="name" name="name" required maxlength="300" value="{{ journal.name if journal else '' }}"></div>
+      <div class="col-md-4"><label for="publisher" class="form-label">出版商</label><input class="form-control" id="publisher" name="publisher" maxlength="200" value="{{ journal.publisher or '' if journal else '' }}"><div class="form-text">需与抓取器登记的出版商名称一致。</div></div>
+      {% for field, label, length in [('abbreviation','缩写',300), ('issn','ISSN',32), ('eissn','eISSN',32)] %}
+      <div class="col-md-4"><label for="{{ field }}" class="form-label">{{ label }}</label><input class="form-control" id="{{ field }}" name="{{ field }}" maxlength="{{ length }}" value="{{ journal[field] or '' if journal else '' }}"></div>
+      {% endfor %}
+      <div class="col-md-6"><label for="official_url" class="form-label">官网 / 抓取地址</label><input class="form-control" type="url" id="official_url" name="official_url" maxlength="2048" value="{{ journal.official_url or '' if journal else '' }}"><div class="form-text">部分抓取器在未填写 RSS 时使用此地址，具体取决于对应抓取器。</div></div>
+      <div class="col-md-6"><label for="rss_url" class="form-label">RSS 地址</label><input class="form-control" type="url" id="rss_url" name="rss_url" maxlength="2048" value="{{ journal.rss_url or '' if journal else '' }}"></div>
+      {% for field, label in [('impact_factor','影响因子 IF'), ('impact_factor_5year','5 年影响因子')] %}
+      <div class="col-md-4"><label for="{{ field }}" class="form-label">{{ label }}</label><input class="form-control" type="number" step="any" min="0" max="1000" id="{{ field }}" name="{{ field }}" value="{{ journal[field] if journal and journal[field] is not none else '' }}"></div>
+      {% endfor %}
+      <div class="col-md-4"><label for="sci" class="form-label">JCR 分区（sci）</label><select class="form-select" id="sci" name="sci"><option value="0">未标记</option>{% for value in range(1,5) %}<option value="{{ value }}" {% if journal and journal.sci == value %}selected{% endif %}>Q{{ value }}</option>{% endfor %}</select></div>
+      {% for field, label in [('cas_upper','中科院升级版分区'), ('cas_basic','中科院基础版分区')] %}
+      <div class="col-md-6"><label for="{{ field }}" class="form-label">{{ label }}</label><input class="form-control" id="{{ field }}" name="{{ field }}" maxlength="200" value="{{ journal[field] or '' if journal else '' }}"></div>
+      {% endfor %}
+    </div>
+    <p class="small text-secondary mt-3">留空会清除可选字段。保存后更新期刊目录；新增期刊默认跟随订阅启停。运行任务期间暂不能改资料。</p>
+    <button class="btn btn-primary" type="submit">保存期刊</button><a class="btn btn-outline-secondary ms-2" href="/admin/journals{{ '/' ~ journal.id if journal else '' }}">取消</a>
+  </form>
+</section>
+{% if journal %}
+<section class="panel p-4 mt-3">
+  <h2>删除期刊</h2><p class="small text-secondary">仅允许删除没有文章、订阅或非文章记录引用的期刊。有历史数据时，请在详情页停用抓取。</p>
+  <form id="journal-delete-form" method="post" action="/admin/api/journals/{{ journal.id }}" data-id="{{ journal.id }}" data-version="{{ journal.updated_at }}">
+    <label class="form-label" for="name-confirmation">输入完整期刊名称确认：{{ journal.name }}</label>
+    <input class="form-control mb-3" id="name-confirmation" name="name_confirmation" required maxlength="300" autocomplete="off">
+    <button class="btn btn-outline-danger" type="submit">删除期刊</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

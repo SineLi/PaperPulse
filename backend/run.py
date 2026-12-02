@@ -45,23 +45,9 @@ REQUIRED_ENV_VARS = [
     "JWT_SECRET",
 ]
 
-OPTIONAL_ENV_VARS = [
-    "LLM_BASE_URL",
-    "LM_API_KEY",
-    "Elsevier_KEY",
-    "SMTP_SERVER",
-    "SMTP_PORT",
-    "SMTP_USERNAME",
-    "SMTP_KEY",
-    "SOURCE_EMAIL",
-    "CORS_ORIGINS",
-]
-
-
 def check_config():
     """Verify that all critical environment variables are set.
 
-    Logs warnings for optional variables that are missing.
     Exits the process if any required variable is absent.
     """
     missing = [v for v in REQUIRED_ENV_VARS if not os.getenv(v)]
@@ -69,16 +55,26 @@ def check_config():
         log_event(logger, logging.ERROR, "config_missing_required", variables=",".join(missing))
         sys.exit(1)
 
-    missing_optional = [v for v in OPTIONAL_ENV_VARS if not os.getenv(v)]
-    if missing_optional:
-        log_event(logger, logging.WARNING, "config_missing_optional", variables=",".join(missing_optional))
-
     log_event(logger, logging.INFO, "config_check_passed")
 
 
 # ── Service probes ───────────────────────────────────────────────────────────
 
 PROBE_TIMEOUT_SECS = 5
+
+
+def safe_connection_url(value: str) -> str:
+    """日志只展示服务位置，去掉账号、密码及可能带凭据的查询参数。"""
+    from sqlalchemy.engine import make_url
+    try:
+        parsed = make_url(value)
+        host = parsed.host or "localhost"
+        if ":" in host:
+            host = "[" + host + "]"
+        port = ":" + str(parsed.port) if parsed.port else ""
+        return parsed.drivername + "://" + host + port + "/" + (parsed.database or "")
+    except Exception:
+        return "(invalid connection address)"
 
 
 def check_db():
@@ -93,11 +89,7 @@ def check_db():
 
     db_url = os.getenv("DATABASE_URL", "")
     # Build a display-safe URL (mask password)
-    display_url = db_url
-    if "@" in db_url:
-        pre, rest = db_url.split("@", 1)
-        if ":" in pre:
-            display_url = f"{pre.rsplit(':', 1)[0]}:***@{rest}"
+    display_url = safe_connection_url(db_url)
 
     logger.info("Probing database (timeout=%ds): %s", PROBE_TIMEOUT_SECS, display_url)
     probe_engine = None
@@ -154,15 +146,16 @@ def check_redis():
     from utils.redis_client import init_client
 
     redis_url = os.getenv("REDIS_URL", "")
-    log_event(logger, logging.INFO, "redis_probe_started", url=redis_url)
+    display_url = safe_connection_url(redis_url)
+    log_event(logger, logging.INFO, "redis_probe_started", url=display_url)
     try:
         init_client()
-        log_event(logger, logging.INFO, "redis_probe_succeeded", url=redis_url)
+        log_event(logger, logging.INFO, "redis_probe_succeeded", url=display_url)
     except RuntimeError as e:
-        log_event(logger, logging.ERROR, "redis_probe_failed", url=redis_url, detail=e)
+        log_event(logger, logging.ERROR, "redis_probe_failed", url=display_url, error_type=type(e).__name__)
         sys.exit(1)
     except Exception as e:
-        log_event(logger, logging.ERROR, "redis_probe_failed", url=redis_url, detail=e)
+        log_event(logger, logging.ERROR, "redis_probe_failed", url=display_url, error_type=type(e).__name__)
         sys.exit(1)
 
 
@@ -202,12 +195,7 @@ def init_db():
 def print_banner(host: str, port: int, scheduler_enabled: bool):
     db_url = os.getenv("DATABASE_URL", "")
     # Mask password in URL for display
-    display_db = db_url
-    if "@" in db_url:
-        pre, rest = db_url.split("@", 1)
-        if ":" in pre:
-            scheme_user = pre.rsplit(":", 1)[0]
-            display_db = f"{scheme_user}:***@{rest}"
+    display_db = safe_connection_url(db_url)
 
     redis_url = os.getenv("REDIS_URL", "")
 
@@ -229,7 +217,7 @@ def print_banner(host: str, port: int, scheduler_enabled: bool):
         "=" * 58,
         f"  API Server : http://{host}:{port}",
         f"  Database   : {display_db}",
-        f"  Redis      : {redis_url}",
+        f"  Redis      : {safe_connection_url(redis_url)}",
         f"  Scheduler  : {'ON  (hourly cycle)' if scheduler_enabled else 'OFF (--no-scheduler)'}",
         "=" * 58,
         "",
@@ -238,6 +226,31 @@ def print_banner(host: str, port: int, scheduler_enabled: bool):
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
+
+def run_application(args):
+    """基础配置已就绪后才导入正常应用依赖。"""
+    check_config()
+    check_db()
+    check_redis()
+    init_db()
+    configure_logging(force=True)
+    # 恢复中断记录必须早于启动调度器，避免把本次刚启动的任务误判为中断。
+    from db.admin_operations import AdminOperationsRepository
+    from db.job_runs import JobRunRepository
+    AdminOperationsRepository().recover_interrupted_runs()
+    JobRunRepository().recover_interrupted()
+    bg_scheduler = None
+    if not args.no_scheduler:
+        from scheduler import start_background_scheduler
+        bg_scheduler = start_background_scheduler()
+    print_banner(args.host, args.port, scheduler_enabled=(bg_scheduler is not None))
+    try:
+        uvicorn.run("app.main:app", host=args.host, port=args.port,
+                    log_level="info", access_log=True, log_config=build_uvicorn_log_config())
+    finally:
+        if bg_scheduler is not None:
+            bg_scheduler.shutdown(wait=False)
+
 
 def main():
     parser = argparse.ArgumentParser(description="PaperPulse Backend")
@@ -253,51 +266,31 @@ def main():
     # 1. Load .env (local dev) — in Docker env is injected, this is a no-op
     load_env()
 
-    # 2. Check required config
-    check_config()
+    from services.bootstrap import BootstrapService, BootstrapStore
+    store = BootstrapStore()
+    with store.process_lock():
+        store.prepare()
+        service = BootstrapService(store)
+        try:
+            installed = service.detect_existing()
+        except ValueError:
+            # 新安装的连接有误时允许在向导修正；已安装部署的故障不会重新打开安装。
+            if store.state.get("completed"):
+                raise
+            installed = False
+        if not installed:
+            from app.setup import create_setup_app
+            config = uvicorn.Config(app=None, host=args.host, port=args.port, log_config=build_uvicorn_log_config())
+            server = uvicorn.Server(config)
+            config.app = create_setup_app(store, on_complete=lambda: setattr(server, "should_exit", True))
+            # 安装码只在首次安装时输出到拥有服务器权限的终端，不通过网页提供。
+            print("首次安装地址：http://127.0.0.1:" + str(args.port) + "/setup", flush=True)
+            print("一次性安装码：" + store.state["setup_code"], flush=True)
+            server.run()
+            if not store.state.get("completed"):
+                return
+        run_application(args)
 
-    # 3. Probe database connectivity
-    check_db()
-
-    # 4. Probe Redis connectivity & initialise client
-    check_redis()
-
-    # 5. Initialize / migrate schema
-    init_db()
-    # Alembic env.py calls fileConfig(), which resets root logging.
-    # Re-apply the application logging config before starting the scheduler.
-    configure_logging(force=True)
-    log_event(logger, logging.INFO, "logging_reconfigured_after_migrations")
-
-    # 6. Optionally start background scheduler
-    bg_scheduler = None
-    if not args.no_scheduler:
-        from scheduler import start_background_scheduler
-
-        bg_scheduler = start_background_scheduler()
-        log_event(logger, logging.INFO, "scheduler_enabled")
-    else:
-        log_event(logger, logging.INFO, "scheduler_disabled")
-
-    # 7. Show banner
-    print_banner(args.host, args.port, scheduler_enabled=(bg_scheduler is not None))
-
-    # 8. Run uvicorn (blocks until shutdown)
-    try:
-        uvicorn.run(
-            "app.main:app",
-            host=args.host,
-            port=args.port,
-            log_level="info",
-            access_log=True,
-            log_config=build_uvicorn_log_config(),
-        )
-    finally:
-        if bg_scheduler is not None:
-            log_event(logger, logging.INFO, "scheduler_shutdown_started")
-            bg_scheduler.shutdown(wait=False)
-            log_event(logger, logging.INFO, "scheduler_shutdown_completed")
-        log_event(logger, logging.INFO, "backend_exited")
 
 
 if __name__ == "__main__":

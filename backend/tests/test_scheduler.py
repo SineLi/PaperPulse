@@ -23,12 +23,6 @@ cron = types.ModuleType("apscheduler.triggers.cron")
 blocking.BlockingScheduler = FakeScheduler
 background.BackgroundScheduler = FakeScheduler
 cron.CronTrigger = FakeCronTrigger
-sys.modules.setdefault("apscheduler", apscheduler)
-sys.modules.setdefault("apscheduler.schedulers", schedulers)
-sys.modules.setdefault("apscheduler.schedulers.blocking", blocking)
-sys.modules.setdefault("apscheduler.schedulers.background", background)
-sys.modules.setdefault("apscheduler.triggers", triggers)
-sys.modules.setdefault("apscheduler.triggers.cron", cron)
 
 main_fetcher = types.ModuleType("utils.main_fetcher")
 main_fetcher.run_enabled_fetchers = lambda **kwargs: None
@@ -36,11 +30,25 @@ article_services = types.ModuleType("services.article_services")
 article_services.ArticleService = type("ArticleService", (), {})
 llm_service = types.ModuleType("services.LLM_service")
 llm_service.LLMService = type("LLMService", (), {})
-sys.modules.setdefault("utils.main_fetcher", main_fetcher)
-sys.modules.setdefault("services.article_services", article_services)
-sys.modules.setdefault("services.LLM_service", llm_service)
-
-import scheduler
+stub_modules = {
+    "apscheduler": apscheduler, "apscheduler.schedulers": schedulers,
+    "apscheduler.schedulers.blocking": blocking, "apscheduler.schedulers.background": background,
+    "apscheduler.triggers": triggers, "apscheduler.triggers.cron": cron,
+    "utils.main_fetcher": main_fetcher, "services.article_services": article_services,
+    "services.LLM_service": llm_service,
+}
+added_modules = []
+for name, module in stub_modules.items():
+    if name not in sys.modules:
+        sys.modules[name] = module
+        added_modules.append(name)
+try:
+    import scheduler
+finally:
+    # 只撤下本测试临时加入的桩，不让其他测试导入到假的业务模块。
+    # scheduler 自身保留在缓存里，确保所有锁测试仍引用同一个模块。
+    for name in added_modules:
+        sys.modules.pop(name, None)
 
 
 class SchedulerCycleTests(unittest.TestCase):

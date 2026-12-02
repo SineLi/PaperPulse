@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-4 mb-3"><dl class="detail-grid">
+  <dt>ID / DOI</dt><dd>{{ article.id }} / {{ article.doi or '无 DOI' }}</dd>
+  <dt>期刊</dt><dd>{{ article.journal_name or '未关联期刊' }}</dd><dt>作者</dt><dd>{{ article.authors or '未记录' }}</dd>
+  <dt>发布日期</dt><dd>{{ article.date or '未知' }}</dd><dt>摘要状态</dt><dd>{{ {'ready':'已有摘要','pending':'待提交','submitted':'有提交标记'}[article.summary_state] }}</dd>
+  <dt>抓取状态</dt><dd>{{ article.status or '未记录' }}</dd><dt>提交标记</dt><dd>{{ article.llm_status or '无' }}</dd>
+</dl>{% if safe_link %}<a class="btn btn-outline-primary btn-sm" href="{{ safe_link }}" target="_blank" rel="noopener noreferrer">打开原文</a>{% endif %} <a class="btn btn-outline-secondary btn-sm" href="/admin/articles">返回文章列表</a></section>
+{% for label, value in [('LLM 摘要',article.llm_summary),('原始摘要',article.abstract),('编辑摘要',article.editor_summary),('结构化摘要',article.structured_abstract)] %}
+<section class="panel p-4 mb-3"><h2 class="mb-3">{{ label }}</h2><div class="long-text">{{ value or '暂无内容' }}</div></section>
+{% endfor %}
+{% endblock %}

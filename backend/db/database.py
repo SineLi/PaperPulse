@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.engine import Engine, Connection
 
 logger = logging.getLogger(__name__)
@@ -37,16 +38,18 @@ def get_engine() -> Engine:
     lock_timeout_ms = _positive_int_env("DB_LOCK_TIMEOUT_MS", 10_000)
 
     # 协程无法终止已进入同步数据库驱动的线程，因此必须由连接和 PostgreSQL 侧限制执行时间。
+    # 保留连接地址指定的 search_path 等选项，再追加本应用的超时保护。
+    options = make_url(db_url).query.get("options", "")
+    if options:
+        options += " "
+    options += f"-c statement_timeout={statement_timeout_ms} -c lock_timeout={lock_timeout_ms}"
     _ENGINE = create_engine(
         db_url,
         pool_pre_ping=True,
         pool_timeout=pool_timeout_secs,
         connect_args={
             "connect_timeout": connect_timeout_secs,
-            "options": (
-                f"-c statement_timeout={statement_timeout_ms} "
-                f"-c lock_timeout={lock_timeout_ms}"
-            ),
+            "options": options,
         },
         future=True,
     )

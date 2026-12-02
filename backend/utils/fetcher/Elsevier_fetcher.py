@@ -1,14 +1,13 @@
-import os
 import html
 import logging
 import asyncio
 from lxml import etree
 from utils.fetcher.Base_fetcher import RSSFetcher, Dict
 from utils.http_client import impersonated_get, impersonated_head
+from services.operational_settings import crawler_settings
 
 logger = logging.getLogger(__name__)
 
-Elsevier_KEY = os.getenv("Elsevier_KEY")
 DEFAULT_FEED_URL = "https://rss.sciencedirect.com/publication/science/03088146"
 API_ADDRESS = 'https://api.elsevier.com/content/article/pii/'
 
@@ -30,6 +29,7 @@ class ElsevierFetcher(RSSFetcher):
             journal_id=journal_id,
             **kwargs
         )
+        self.elsevier_key = crawler_settings(include_secret=True)["elsevier_key"]
 
     def _parse_entry(self, entry) -> Dict:
         return {
@@ -59,7 +59,7 @@ class ElsevierFetcher(RSSFetcher):
         url = API_ADDRESS + "{" + pii + "}"
         headers = {
             'XSD': 'text/xml',
-            'X-ELS-APIKey': Elsevier_KEY,
+            'X-ELS-APIKey': self.elsevier_key,
             'Accept': 'text/xml'
         }
 
