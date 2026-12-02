@@ -5,6 +5,7 @@ import json
 import secrets
 
 from utils.redis_client import get_client
+from utils.auth import limit_account_login_attempts
 
 SESSION_COOKIE = "paperpulse_admin"
 LOGIN_COOKIE = "paperpulse_admin_login"
@@ -51,12 +52,12 @@ class AdminSessionStore:
 
     def count_login_attempt(self, client_host: str, username: str) -> None:
         client_hash = hashlib.sha256(client_host.encode()).hexdigest()
-        user_hash = hashlib.sha256(username.strip().casefold().encode()).hexdigest()
         # 同时限制来源与账号；不把明文账号、密码写入 Redis 键名。
-        client_count = get_client().incr_or_raise("admin_login_ip:" + client_hash, ttl=15 * 60)
-        user_count = get_client().incr_or_raise("admin_login_user:" + user_hash, ttl=15 * 60)
-        if client_count > 60 or user_count > 10:
+        client = get_client()
+        client_count = client.incr_or_raise("admin_login_ip:" + client_hash, ttl=15 * 60)
+        if client_count > 60:
             raise PermissionError("Too many login attempts")
+        limit_account_login_attempts(client, username)
 
 
 def same_origin(request) -> bool:

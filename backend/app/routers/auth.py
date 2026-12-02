@@ -9,13 +9,14 @@ from app.core.security import (
     consume_refresh_token,
     create_access_token,
     create_refresh_token,
-    parse_refresh_token,
     revoke_refresh_session,
     store_refresh_token,
+    verify_refresh_token,
 )
 from app.schemas.auth import LoginRequest, RefreshRequest, RegisterRequest, SendCodeRequest, TokenResponse
 from services.mail_service import send_verification_email
 from services.user_services import UserService
+from utils.auth import limit_account_login_attempts
 from utils.redis_client import get_client
 
 user_service = UserService()
@@ -49,8 +50,11 @@ def _issue_tokens(user_id: int, session_id: str | None = None) -> TokenResponse:
 @router.post("/login", response_model=TokenResponse)
 def login(req: LoginRequest):
     try:
+        limit_account_login_attempts(get_client(), req.username)
         user = user_service.login(req.username.strip(), req.password)
         return _issue_tokens(user["id"])
+    except PermissionError as exc:
+        raise HTTPException(status_code=429, detail="Too many login attempts; retry in 15 minutes") from exc
     except ValueError as e:
         raise HTTPException(status_code=401, detail=str(e))
     except RuntimeError as exc:
@@ -60,11 +64,13 @@ def login(req: LoginRequest):
 @router.post("/refresh", response_model=TokenResponse)
 def refresh_token(req: RefreshRequest):
     try:
-        session_id = parse_refresh_token(req.refresh_token)
-        next_refresh_token = create_refresh_token(session_id)
-        user_id, _ = consume_refresh_token(req.refresh_token, next_refresh_token=next_refresh_token)
+        user_id, session_id = verify_refresh_token(req.refresh_token)
+        # 先查账号状态。数据库暂时不可用时，客户端仍能用原令牌重试。
         require_active_user(user_id)
         access_token = create_access_token(user_id, session_id)
+        next_refresh_token = create_refresh_token(session_id)
+        # 最后通过 Redis 原子替换。并发请求仍只有一个能消耗旧令牌。
+        consume_refresh_token(req.refresh_token, next_refresh_token=next_refresh_token)
         return TokenResponse(access_token=access_token, refresh_token=next_refresh_token)
     except JWTError as exc:
         raise HTTPException(status_code=401, detail="Invalid refresh token") from exc

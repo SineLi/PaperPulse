@@ -92,7 +92,21 @@ class AdminUserTests(AdminDatabaseTestCase):
                 UserService().login("banned", "correct-password")
         app = FastAPI()
         app.include_router(auth_router)
-        with patch("app.routers.auth.consume_refresh_token", return_value=(4, "session")), patch("app.routers.auth.create_access_token") as issue:
+        with patch("app.routers.auth.verify_refresh_token", return_value=(4, "session")), patch("app.routers.auth.create_access_token") as issue:
             response = TestClient(app).post("/auth/refresh", json={"refresh_token": "session.value"})
         self.assertEqual(response.status_code, 403)
         issue.assert_not_called()
+
+    def test_transient_role_lookup_failure_preserves_the_refresh_token(self):
+        app = FastAPI()
+        app.include_router(auth_router)
+        payload = {"refresh_token": "session.original"}
+        with TestClient(app) as client:
+            with patch("app.routers.auth.verify_refresh_token", return_value=(2, "session")):
+                with patch("app.core.auth_dependency.get_user_role", side_effect=[RuntimeError("temporary DB failure"), 1]):
+                    with patch("app.routers.auth.consume_refresh_token") as rotate, patch.object(security, "JWT_SECRET", SECRET):
+                        self.assertEqual(client.post("/auth/refresh", json=payload).status_code, 503)
+                        rotate.assert_not_called()
+                        response = client.post("/auth/refresh", json=payload)
+                        self.assertEqual(response.status_code, 200)
+                        rotate.assert_called_once_with(payload["refresh_token"], next_refresh_token=response.json()["refresh_token"])

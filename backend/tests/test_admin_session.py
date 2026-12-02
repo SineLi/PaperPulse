@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from app.routers.admin import router as admin_router
 from app.routers.admin_session import router as session_router
+from app.routers.auth import router as auth_router
 from services.admin_session import LOGIN_COOKIE, SESSION_COOKIE, SESSION_TTL, session_key
 from tests.admin_support import AdminDatabaseTestCase
 
@@ -40,6 +41,7 @@ class AdminSessionTests(AdminDatabaseTestCase):
         app.state.admin_write_modules = frozenset(MODULE_LABELS)
         app.include_router(session_router)
         app.include_router(admin_router)
+        app.include_router(auth_router)
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.redis = MemoryRedis()
@@ -127,6 +129,17 @@ class AdminSessionTests(AdminDatabaseTestCase):
         self.assertEqual(self.login().status_code, 429)
         with patch("services.admin_session.get_client", side_effect=RuntimeError("down")):
             self.assertEqual(self.login().status_code, 503)
+
+    def test_ordinary_and_admin_logins_share_an_account_limit(self):
+        with patch("app.routers.auth.get_client", return_value=self.redis):
+            with patch("app.routers.auth.user_service.login", side_effect=ValueError("Invalid credentials")) as login:
+                for _ in range(10):
+                    response = self.client.post("/auth/login", json={"username": "ADMIN", "password": "wrong-password"})
+                    self.assertEqual(response.status_code, 401)
+                self.assertEqual(self.client.post("/auth/login", json={"username": "admin", "password": "wrong-password"}).status_code, 429)
+                self.assertEqual(login.call_count, 10)
+        self.assertEqual(self.login().status_code, 429)
+        self.login_mock.assert_not_called()
 
     def test_non_loopback_deployment_requires_secure_cookie(self):
         app = FastAPI()
