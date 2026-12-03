@@ -110,6 +110,7 @@ class AdminWebTests(AdminDatabaseTestCase):
             self.assertEqual(response.headers["location"], "/admin/login")
         self.assertEqual(self.client.get("/admin/login").status_code, 200)
         self.assertEqual(self.client.get("/admin/static/bootstrap.min.css").status_code, 200)
+        self.assertEqual(self.client.get("/admin/static/admin.js").status_code, 404)
 
     def test_all_views_render_real_fixture_data_and_avoid_demo_controls(self):
         self.login()
