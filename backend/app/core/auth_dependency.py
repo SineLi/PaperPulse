@@ -1,8 +1,10 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.security import decode_access_token, get_refresh_session
+from db.user_access import get_user_role
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
@@ -30,14 +32,27 @@ def get_current_token_payload(token: str = Depends(oauth2_scheme)) -> dict:
 
 
 def get_current_user_id(payload: dict = Depends(get_current_token_payload)) -> int:
-    user_id = payload.get("sub")
-    if user_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
-    return int(user_id)
+    try:
+        user_id = int(payload.get("sub", ""))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="Invalid user ID") from exc
+    if user_id < 1 or user_id > 2147483647:
+        raise HTTPException(status_code=401, detail="Invalid user ID")
+    require_active_user(user_id)
+    return user_id
 
 
-def require_authenticated(_: dict = Depends(get_current_token_payload)) -> None:
+def require_active_user(user_id: int) -> None:
+    # 每次请求检查封禁状态，已有但未过期的 App 令牌也不能绕过封禁。
+    try:
+        role = get_user_role(user_id)
+    except (SQLAlchemyError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Account service unavailable") from exc
+    if role is None:
+        raise HTTPException(status_code=401, detail="User no longer exists")
+    if role == 0:
+        raise HTTPException(status_code=403, detail="Account is banned")
+
+
+def require_authenticated(_: int = Depends(get_current_user_id)) -> None:
     return None

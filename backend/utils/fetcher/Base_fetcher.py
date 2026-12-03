@@ -1,5 +1,4 @@
 ﻿from threading import Lock
-import os
 import time
 import html
 import logging
@@ -15,12 +14,14 @@ from dateutil import parser, tz
 
 from app.version import APP_VERSION
 from utils.challenge_detection import detect_block_reason
+from services.job_runs import count_metric
 from utils.browser_manager import BrowserManager, get_browser_manager
 from utils.http_client import impersonated_get
 
 from services.article_services import ArticleService
 from utils.logging_utils import log_event
 from utils.task_executor import ArticleFetchTask, TaskExecutor
+from services.operational_settings import crawler_settings
 
 logger = logging.getLogger(__name__)
 
@@ -35,24 +36,19 @@ TZ_INFOS = {
 }
 # 普通 HTTP/RSS 请求使用应用身份；Patchright 始终保留浏览器原生 UA，避免与
 # Sec-CH-UA、运行平台及实际 Chromium 版本冲突。
-FETCHER_USER_AGENT = os.getenv("FETCHER_USER_AGENT", "").strip()
-UA = FETCHER_USER_AGENT or f"PaperPulse/{APP_VERSION}"
-RSS_FETCH_TIMEOUT_SECS = float(os.getenv("RSS_FETCH_TIMEOUT_SECS", "20"))
-PLAYWRIGHT_GOTO_TIMEOUT_MS = int(os.getenv("PLAYWRIGHT_GOTO_TIMEOUT_MS", "60000"))
-PLAYWRIGHT_ATTEMPTS = int(os.getenv("PLAYWRIGHT_ATTEMPTS", "3"))
-PLAYWRIGHT_IDLE_WAIT_MS = int(os.getenv("PLAYWRIGHT_IDLE_WAIT_MS", "2000"))
 FETCH_PHASE_WARN_AFTER_SECS = 5 * 60
 
 
 class BaseFetcher(ABC):
-    def __init__(self, journal_name: str, journal_id: Optional[int] = None, max_workers: int = 5, sleep_time: int = 0, max_pages: int = 10, user_agent: str = UA, browser_manager: BrowserManager | None = None):
+    def __init__(self, journal_name: str, journal_id: Optional[int] = None, max_workers: int = 5, sleep_time: int = 0, max_pages: int = 10, user_agent: str | None = None, browser_manager: BrowserManager | None = None):
         self.journal_name = journal_name
         self.journal_id = journal_id
         self.max_workers = max_workers
         self.max_pages = max_pages
         self.sleep_time = sleep_time
         self.service = ArticleService()
-        self.user_agent = user_agent
+        self.config = crawler_settings()
+        self.user_agent = user_agent if user_agent is not None else self.config["user_agent"] or f"PaperPulse/{APP_VERSION}"
         self.browser_manager = browser_manager or get_browser_manager()
 
         # 按链接暂存 Playwright 抓取诊断，供详情任务区分被拦截、普通错误和未知失败。
@@ -134,7 +130,7 @@ class BaseFetcher(ABC):
         )
         content = ""
         try:
-            for i in range(PLAYWRIGHT_ATTEMPTS):
+            for i in range(self.config["attempts"]):
                 async with self.browser_manager.add_page() as page:
                     try:
                         log_event(
@@ -145,12 +141,12 @@ class BaseFetcher(ABC):
                             url=url,
                             attempt=i + 1,
                         )
-                        await page.goto(url, timeout=PLAYWRIGHT_GOTO_TIMEOUT_MS, wait_until=wait_until)  # ty:ignore[invalid-argument-type]
+                        await page.goto(url, timeout=self.config["goto_timeout_ms"], wait_until=wait_until)  # ty:ignore[invalid-argument-type]
                         if selector:
                             await page.wait_for_selector(selector, timeout=timeout)
                         else:
                             await page.wait_for_timeout(
-                                PLAYWRIGHT_IDLE_WAIT_MS if idle_wait_ms is None else idle_wait_ms
+                                self.config["idle_wait_ms"] if idle_wait_ms is None else idle_wait_ms
                             )
                         content = await page.content()
                         block_reason = self._detect_block_reason(content, page.url, title=await page.title())
@@ -182,7 +178,7 @@ class BaseFetcher(ABC):
                         )
                         status = "blocked" if self._is_blocked_message(str(e)) else "error"
                         self._set_fetch_meta(url, status, str(e))
-                        if i == PLAYWRIGHT_ATTEMPTS - 1:
+                        if i == self.config["attempts"] - 1:
                             break
                         await asyncio.sleep(2)
         except Exception as e:
@@ -323,6 +319,12 @@ class BaseFetcher(ABC):
             phase_started_at = time.monotonic()
             log_event(logger, logging.INFO, "fetcher_list_started", journal=self.journal_name)
             papers = await self._fetch_list()
+            # 列表页受阻通常返回空内容；必须读取诊断，不能当成“没有新文章”。
+            list_states = {meta.get("status") for meta in self._fetch_meta.values()}
+            if "blocked" in list_states:
+                count_metric("journals_blocked")
+            elif list_states.intersection({"error", "timeout", "unknown"}):
+                count_metric("journals_failed")
             log_event(
                 logger,
                 logging.INFO,
@@ -455,10 +457,11 @@ class RSSFetcher(BaseFetcher):
                 self.feed_url,
                 headers=accept_headers,
                 fallback_headers={"User-Agent": self.user_agent, **accept_headers},
-                timeout=RSS_FETCH_TIMEOUT_SECS,
+                timeout=self.config["rss_timeout_secs"],
             )
             response.raise_for_status()
         except (requests.RequestException, CurlRequestsError) as e:
+            self._set_fetch_meta(self.feed_url, "error")
             logger.exception("event=rss_fetch_failed journal=%s url=%s detail=%s", self.journal_name, self.feed_url, e)
             return []
 
@@ -470,6 +473,7 @@ class RSSFetcher(BaseFetcher):
             str(getattr(response, "url", self.feed_url)),
         )
         if block_reason:
+            self._set_fetch_meta(self.feed_url, "blocked", block_reason)
             logger.warning(
                 "event=rss_fetch_blocked journal=%s url=%s reason=%s",
                 self.journal_name,
@@ -480,6 +484,7 @@ class RSSFetcher(BaseFetcher):
 
         feed = feedparser.parse(response.content)
         if feed.bozo:
+            self._set_fetch_meta(self.feed_url, "error")
             logger.error(
                 "event=rss_parse_failed journal=%s url=%s detail=%s",
                 self.journal_name,

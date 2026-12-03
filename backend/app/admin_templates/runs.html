@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-3 mb-3" {% if scheduler_control.state == 'pausing' %}data-auto-refresh="true"{% endif %}>
+  <div class="d-flex align-items-center justify-content-between gap-3 flex-wrap">
+    <h2>调度器 · {{ {'idle':'空闲','running':'执行中','pausing':'暂停中，等待收尾','paused':'已暂停'}[scheduler_control.state] }}</h2>
+    {% if 'crawler' in write_modules %}<button class="btn btn-outline-primary" type="button" id="scheduler-toggle" data-revision="{{ scheduler_control.revision }}" data-action="{{ 'resume' if scheduler_control.paused else 'pause' }}">{{ '继续调度' if scheduler_control.paused else '暂停调度' }}</button>{% endif %}
+  </div>
+  {% if not scheduler_control.enabled %}<p class="small text-secondary mt-2 mb-0">定时调度未启用。开关仅保存暂停状态；继续不会启动以 --no-scheduler 关闭的定时服务。</p>
+  {% elif scheduler_control.next_run_at %}<p class="small text-secondary mt-2 mb-0">下次计划：{{ scheduler_control.next_run_at|admin_time }}</p>{% endif %}
+  <p class="small text-secondary mt-2 mb-0">暂停后当前步骤安全收尾（可能是一整轮抓取或结果领取），不再启动后续步骤或手动抓取。远端 LLM 批次不会取消，结果在继续后领取；继续按下个计划执行，不补跑暂停期间的任务。暂停状态在重启后保留。</p>
+  <details class="usage-notes"><summary>参数何时生效</summary><p>LLM、邮件：下次提交或发信读取。抓取与性能：暂停并收尾后保存，继续后的新批次生效。数据库连接、根密钥、浏览器通道与无头模式：需受控重启整个服务。</p></details>
+</section>
+<section class="panel" {% if running %}data-auto-refresh="true"{% endif %}>
+  <div class="panel-heading">
+    <h2>{{ '图片回填' if kind else '全部任务' }}</h2>
+    <a href="{{ '/admin/runs' if kind else '/admin/runs?kind=image_cache' }}">{{ '查看全部任务' if kind else '仅看图片回填' }}</a>
+  </div>
+  {% if kind %}<p class="section-meta">回填按文章已有的图片地址下载到本地。已有文件直接补记缓存状态；本轮入队未执行的图片留到后续轮次。<a href="/admin/image-cache">查看各文章的缓存状态和重试时间</a></p>{% endif %}
+  {% include 'job_table.html' %}
+</section>
+<p class="small text-secondary mt-3">统计从本功能启用后开始记录；运行中的计数在任务结束后更新。单篇失败、反爬受阻或超时会标记为“部分未完成”。</p>
+{% if manual_runs %}<details class="panel p-3 mt-4"><summary>手动抓取请求（含升级前记录）</summary><div class="table-responsive mt-3"><table class="table mb-0"><thead><tr><th>请求时间 / 操作者</th><th>期刊 ID</th><th>状态 / 说明</th></tr></thead><tbody>{% for run in manual_runs %}<tr><td>{{ run.created_at|admin_time }}<div class="journal-meta">{{ run.actor_name }}</div></td><td>{{ run.journal_ids|join(', ') }}</td><td>{{ {'queued':'待执行','running':'运行中','finished':'执行结束','failed':'失败','interrupted':'已中断'}.get(run.state, run.state) }} {{ run.error or '' }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+{% if running %}<p class="small text-secondary mt-3">存在未完成任务，每 10 秒自动刷新。</p>{% endif %}
+{% endblock %}

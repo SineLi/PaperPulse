@@ -1,0 +1,13 @@
+{% set metrics = run.metrics %}
+{% if run.state == 'running' %}
+  正在处理，结果将在本轮结束后显示。
+{% elif 'images_candidates' in metrics and metrics.images_candidates == 0 %}
+  本轮没有可处理的图片。
+{% elif 'images_added' in metrics %}
+  <div>新下载 {{ metrics.images_added }} 张{% if 'images_ready' in metrics %} · 已有文件 {{ metrics.images_ready - metrics.images_added }} 张{% endif %} · 下载失败 {{ metrics.get('images_failed', 0) }} 张 · 入队未执行 {{ metrics.get('cancelled', 0) }} 张</div>
+  {% if 'images_candidates' in metrics %}
+  <div class="journal-meta">候选 {{ metrics.images_candidates }} 条 · 下载入队 {{ metrics.images_queued }} 张{% if metrics.images_no_source %} · 无图片地址 {{ metrics.images_no_source }} 条{% endif %}</div>
+  {% endif %}
+{% else %}
+  无回填计数。
+{% endif %}

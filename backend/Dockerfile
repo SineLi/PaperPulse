@@ -5,7 +5,7 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-ARG APP_VERSION
+ARG APP_VERSION=local
 ENV PAPERPULSE_VERSION=${APP_VERSION}
 
 # 设置工作目录
@@ -36,7 +36,7 @@ RUN patchright install chromium
 # 复制代码时直接 chown
 USER root
 COPY --chown=appuser:appuser . /app
-RUN mkdir -p /app/media && chown appuser:appuser /app/media
+RUN mkdir -p /app/media /app/data && chown appuser:appuser /app/media /app/data
 USER appuser
 
 ENTRYPOINT ["/usr/bin/tini", "--"]

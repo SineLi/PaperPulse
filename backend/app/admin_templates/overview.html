@@ -1,0 +1,62 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="alert alert-{{ run_status.tone }} mb-3" aria-labelledby="overview-status">
+  <h2 class="fs-5 mb-2" id="overview-status">{{ run_status.headline }}</h2>
+  <ul class="d-flex flex-wrap gap-2 list-unstyled mb-2">
+    {% for module in run_status.modules %}
+    <li><a class="status status-link status-{{ module.tone }}" href="{{ module.url }}"><span class="status-dot" aria-hidden="true"></span>{{ module.name }} · {{ module.label }}</a></li>
+    {% endfor %}
+  </ul>
+  <p class="small mb-0">依据过去 24 小时各任务最近一次有结果的记录{% if preview %}，含示例记录{% endif %}。</p>
+</section>
+{% set fetch = activity.latest_fetch %}
+<div class="overview-latest mb-3">
+<section class="panel">
+  <header class="panel-heading">
+    <h2>上一轮文章同步</h2>
+    <a href="/admin/runs">运行记录</a>
+  </header>
+  {% if fetch %}
+  <p class="section-meta">{{ fetch.started_at|admin_time }} · {{ {'scheduler':'定时任务','manual':'手动任务','preview':'示例记录'}.get(fetch.source, fetch.source) }} · {{ {'finished':'已完成','partial':'部分未完成','failed':'失败','interrupted':'已中断','skipped':'已跳过'}.get(fetch.state, fetch.state) }}</p>
+  <dl class="metric-strip" aria-label="上一轮同步结果">
+    <div><dt>新增文章</dt><dd>{{ fetch.metrics.get('articles_added', 0) }}<small>篇</small></dd></div>
+    <div><dt>文章详情受阻</dt><dd>{{ fetch.metrics.get('articles_blocked', 0) }}<small>篇</small></dd></div>
+    <div><dt>失败 / 未完成</dt><dd>{{ fetch.metrics.get('articles_failed', 0) + fetch.metrics.get('cancelled', 0) }}<small>篇</small></dd></div>
+    <div><dt>本轮期刊</dt><dd>{{ fetch.metrics.get('journals', 0) }}<small>本</small></dd></div>
+  </dl>
+  <p class="section-meta">列表 / RSS 受阻 {{ fetch.metrics.get('journals_blocked', 0) }} 本 · 期刊阶段失败 {{ fetch.metrics.get('journals_failed', 0) }} 次 · 跳过 {{ fetch.metrics.get('journals_skipped', 0) }} 本{% if fetch.message %} · {{ fetch.message }}{% endif %}</p>
+  {% else %}<p class="panel-empty">暂无同步记录，可在期刊管理启用并抓取期刊。</p>{% endif %}
+</section>
+<section class="panel">
+  <header class="panel-heading">
+    <h2>上一轮图片回填</h2>
+    <a href="/admin/runs?kind=image_cache">图片回填记录</a>
+  </header>
+  {% if activity.latest_images %}
+  {% with run = activity.latest_images %}
+  <p class="section-meta pb-2">{{ run.started_at|admin_time }} · {{ {'scheduler':'定时任务','manual':'手动任务','preview':'示例记录'}.get(run.source, run.source) }} · {{ {'finished':'已完成','partial':'部分未完成','failed':'失败','interrupted':'已中断','skipped':'已跳过'}.get(run.state, run.state) }}</p>
+  <div class="px-3 pb-3">{% include 'image_run_result.html' %}</div>
+  {% endwith %}
+  {% else %}
+  <p class="panel-empty">暂无图片回填记录。</p>
+  {% endif %}
+</section>
+</div>
+<section class="mb-3" aria-label="近 24 小时状态">
+  <h2 class="section-title">近 24 小时</h2>
+  <div class="stats-grid">
+    <a class="stat-card" href="/admin/articles"><span>近 24 小时新增文章</span><strong>{{ activity.totals.articles_added }}<small>篇</small></strong></a>
+    <a class="stat-card" href="/admin/image-cache"><span>近 24 小时新增缓存图片</span><strong>{{ activity.totals.images_added }}<small>张</small></strong></a>
+    <a class="stat-card" href="/admin/llm"><span>近 24 小时生成摘要</span><strong>{{ activity.totals.summaries_updated }}<small>篇</small></strong></a>
+    <a class="stat-card" href="/admin/runs"><span>近 24 小时异常任务</span><strong>{{ activity.totals.failed_runs }}<small>次</small></strong></a>
+  </div>
+</section>
+<section class="panel">
+  <header class="panel-heading"><h2>近期任务</h2><a href="/admin/runs">全部记录</a></header>
+  {% set runs = recent_runs %}{% include 'job_table.html' %}
+</section>
+<details class="usage-notes"><summary>统计说明{% if not llm_config.has_api_key or not mail_config.has_secret %}与继续配置{% endif %}</summary>
+  <p>运行统计从本功能启用后开始记录；已有历史数据不计入。运行中的任务在收尾后更新计数。异常任务包括部分失败、受阻和中断。</p>
+  {% if not llm_config.has_api_key or not mail_config.has_secret %}<p>按需完成配置：<a href="/admin/settings">摘要服务</a> · <a href="/admin/settings/mail">邮件</a>{% if 'journals' in write_modules %} · <a href="/admin/journals/import">导入期刊</a>{% endif %}</p>{% endif %}
+</details>
+{% endblock %}

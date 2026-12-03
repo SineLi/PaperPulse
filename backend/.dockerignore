@@ -8,6 +8,8 @@ __pycache__/
 # Env / VS Code
 .venv/
 .env
+data/
+media/
 .vscode/
 .idea/
 

@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel">
+  <form action="/admin/articles" method="get" class="filter-bar">
+    <div class="search-field"><label for="q" class="form-label">标题或 DOI</label><input type="search" class="form-control form-control-sm" id="q" name="q" value="{{ q }}" maxlength="120"></div>
+    <div><label for="summary_state" class="form-label">摘要状态</label><select class="form-select form-select-sm" id="summary_state" name="summary_state">{% for value, label in [('all','全部状态'),('pending','待提交'),('submitted','有提交标记'),('ready','已有摘要')] %}<option value="{{ value }}" {% if summary_state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    {% if journal_id is not none %}<input type="hidden" name="journal_id" value="{{ journal_id }}"><span class="small text-secondary">期刊 ID：{{ journal_id }}</span>{% endif %}
+    <button class="btn btn-primary btn-sm" type="submit">查询</button><a class="btn btn-outline-secondary btn-sm" href="/admin/articles">清空</a>
+  </form>
+  <div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>ID</th><th>文章 / DOI</th><th>期刊</th><th>发布日期</th><th>摘要</th></tr></thead><tbody>
+  {% for article in articles %}<tr><td class="text-secondary">{{ article.id }}</td><td class="article-title-cell"><a href="/admin/articles/{{ article.id }}">{{ article.title }}</a><div class="journal-meta">{{ article.doi or '无 DOI' }}</div></td><td>{{ article.journal_name or '未关联期刊' }}</td><td class="text-nowrap">{{ article.date or '未知' }}</td><td class="text-nowrap">{{ {'ready':'已有摘要','pending':'待提交','submitted':'有提交标记'}[article.summary_state] }}</td></tr>{% else %}<tr><td colspan="5" class="empty-state">没有符合条件的文章</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include 'pagination.html' %}
+</section>
+{% endblock %}

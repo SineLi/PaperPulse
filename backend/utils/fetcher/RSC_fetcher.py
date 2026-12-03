@@ -1,12 +1,10 @@
 import html
-import os
 from urllib.parse import urljoin
 
 from lxml import html as lhtml
 from utils.fetcher.Base_fetcher import RSSFetcher
 
 DEFAULT_FEED_URL = "http://feeds.rsc.org/rss/cs"
-RSC_POST_NAVIGATION_WAIT_MS = int(os.getenv("RSC_POST_NAVIGATION_WAIT_MS", "7000"))
 
 
 class RSCFetcher(RSSFetcher):
@@ -24,7 +22,7 @@ class RSCFetcher(RSSFetcher):
         content = await self._get_playwright_content(
             link,
             wait_until="domcontentloaded",
-            idle_wait_ms=RSC_POST_NAVIGATION_WAIT_MS,
+            idle_wait_ms=self.config["rsc_wait_ms"],
         )
         if not content: return {}
 

@@ -411,7 +411,7 @@ class PublisherDetailFetcherTests(unittest.IsolatedAsyncioTestCase):
         fetcher = ElsevierFetcher(browser_manager=object())
         fetcher._get_playwright_content = AsyncMock()
         with (
-            patch("utils.fetcher.Elsevier_fetcher.Elsevier_KEY", "test-key"),
+            patch.object(fetcher, "elsevier_key", "test-key"),
             patch(
                 "utils.fetcher.Elsevier_fetcher.impersonated_get",
                 return_value=FakeResponse(xml),

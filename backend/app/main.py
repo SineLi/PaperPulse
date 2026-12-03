@@ -1,26 +1,20 @@
-from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.management import ManagementBoundary, load_management_app
 from app.routers import auth, journals, users, articles, status
 
 logger = logging.getLogger(__name__)
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Redis client is already initialised by run.py (check_redis).
-    # Nothing else to set up; just yield for the app lifetime.
-    yield
-
 app = FastAPI(
-    lifespan=lifespan,
     docs_url=None,
     redoc_url=None,
     openapi_url=None 
@@ -39,6 +33,9 @@ app.include_router(users.router)
 app.include_router(journals.router)
 app.include_router(articles.router)
 app.include_router(status.router)
+app.add_middleware(ManagementBoundary, management_app=load_management_app())
+
+
 class CachedStaticFiles(StaticFiles):
     def file_response(self, full_path, stat_result, scope, status_code=200):
         response = super().file_response(full_path, stat_result, scope, status_code)
@@ -64,7 +61,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         request.url.path,
         log_errors,
     )
-    return JSONResponse(status_code=422, content={"detail": errors})
+    return JSONResponse(status_code=422, content=jsonable_encoder({"detail": errors}))
 
 
 @app.exception_handler(Exception)

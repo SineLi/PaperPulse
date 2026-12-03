@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="admin-csrf" content="{{ csrf }}">
+  <title>{{ title }} · PaperPulse 管理面板</title>
+  <link rel="stylesheet" href="{{ url_for('admin-static', path='bootstrap.min.css') }}">
+  <link rel="stylesheet" href="{{ url_for('admin-static', path='admin.css') }}?v={{ style_version }}">
+  <script src="{{ url_for('admin-static', path='production.js') }}?v={{ script_version }}" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/admin"><span class="brand-mark">P</span> PaperPulse <span class="brand-sub">管理面板</span></a>
+    <div class="d-flex align-items-center gap-3">
+      {% if preview %}<span class="demo-label">独立测试数据库</span>{% endif %}
+      <span class="text-secondary small admin-identity">{{ user.username }}</span>
+      <button class="btn btn-outline-secondary btn-sm" id="admin-logout">退出</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar">
+      <nav aria-label="管理导航">
+        {% for key, label, path in primary_links %}
+        <a href="{{ path }}" class="nav-item {{ 'active' if primary == key }}" {% if primary == key %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    </aside>
+    <main>
+      <div class="page-header">
+        <div><h1>{{ title }}</h1>
+          {% if description %}<p class="text-secondary mb-0">{{ description }}</p>{% endif %}</div>
+        <button class="btn btn-outline-secondary btn-sm" id="admin-refresh">刷新</button>
+      </div>
+      <div id="feedback" role="status" aria-live="polite" hidden></div>
+      {% if write_labels is defined %}
+      <p class="small text-secondary">{% if write_labels %}已开放写入：{{ write_labels|join('、') }}。{% else %}当前为只读模式。{% endif %}</p>
+      {% endif %}
+      {% if section_tabs %}<nav class="section-tabs" aria-label="当前栏目页签">{% for key, label, path in section_tabs %}<a class="section-tab {{ 'active' if nav == key }}" href="{{ path }}" {% if nav == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

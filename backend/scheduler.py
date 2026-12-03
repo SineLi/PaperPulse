@@ -9,6 +9,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from utils.logging_utils import configure_logging, log_event
+from services.job_runs import record_job
+from services.scheduler_control import admission_lock, pause_requested, restore_scheduler_control
 
 logger = logging.getLogger(__name__)
 STEP_WARN_AFTER_SECS = 5 * 60
@@ -16,6 +18,51 @@ CYCLE_WARN_AFTER_SECS = 50 * 60
 _scheduler_work_lock = threading.Lock()
 _cycle_run_lock = threading.Lock()
 _cycle_requested = threading.Event()
+_scheduler_instance = None
+
+
+def reserve_manual_fetch() -> bool:
+    restore_scheduler_control(retry_only=True)
+    with admission_lock:
+        if pause_requested():
+            return False
+        return reserve_admin_work()
+
+
+def reserve_admin_work() -> bool:
+    """请求线程先占用现有互斥锁，防止用户连续点击启动多个抓取批次。"""
+    if _cycle_requested.is_set():
+        return False
+    if not _scheduler_work_lock.acquire(blocking=False):
+        return False
+    if _cycle_requested.is_set():
+        _scheduler_work_lock.release()
+        return False
+    return True
+
+
+def release_manual_fetch() -> None:
+    _scheduler_work_lock.release()
+
+
+def runtime_status() -> dict:
+    enabled = _scheduler_instance is not None and bool(_scheduler_instance.running)
+    next_times = []
+    if enabled:
+        for job in _scheduler_instance.get_jobs():
+            value = getattr(job, "next_run_time", None)
+            if value is not None:
+                next_times.append(value)
+    return {"enabled": enabled, "work_active": _scheduler_work_lock.locked(),
+            "cycle_waiting": _cycle_requested.is_set(),
+            "next_run_at": min(next_times) if next_times else None}
+
+
+def may_start_step() -> bool:
+    # 暂停和新步骤准入串行；已准入的步骤安全收尾，之后的步骤不再启动。
+    restore_scheduler_control(retry_only=True)
+    with admission_lock:
+        return not pause_requested()
 
 
 try:
@@ -34,6 +81,8 @@ def _log_step_duration(step_name: str, started_at: float):
 
 
 def cycle_job():
+    if not may_start_step():
+        return
     if not _cycle_run_lock.acquire(blocking=False):
         log_event(logger, logging.INFO, "scheduler_cycle_skipped", reason="cycle_already_active")
         return
@@ -42,13 +91,16 @@ def cycle_job():
     _cycle_requested.set()
     try:
         with _scheduler_work_lock:
-            _run_cycle_job()
+            if may_start_step():
+                _run_cycle_job()
     finally:
         _cycle_requested.clear()
         _cycle_run_lock.release()
 
 
 def _run_cycle_job():
+    if not may_start_step():
+        return
     cycle_started_at = time.monotonic()
     service = None
     log_event(logger, logging.INFO, "scheduler_cycle_started")
@@ -56,30 +108,39 @@ def _run_cycle_job():
     step_started_at = time.monotonic()
     log_event(logger, logging.INFO, "scheduler_step_started", step="llm_update")
     try:
-        service = LLMService()
-        service.run_update_cycle(timeout_secs=600)
+        with record_job("llm_update"):
+            service = LLMService()
+            service.run_update_cycle(timeout_secs=600)
     except Exception as e:
         logger.exception("event=scheduler_step_failed step=llm_update detail=%s", e)
     finally:
         _log_step_duration("llm_update", step_started_at)
 
+    if not may_start_step():
+        return
     step_started_at = time.monotonic()
     log_event(logger, logging.INFO, "scheduler_step_started", step="article_fetch")
     try:
-        run_enabled_fetchers(journal_timeout_secs=600)
+        with record_job("article_fetch"):
+            run_enabled_fetchers(journal_timeout_secs=600)
         log_event(logger, logging.INFO, "scheduler_step_succeeded", step="article_fetch")
     except Exception as e:
         logger.exception("event=scheduler_step_failed step=article_fetch detail=%s", e)
     finally:
         _log_step_duration("article_fetch", step_started_at)
 
+    if not may_start_step():
+        return
     step_started_at = time.monotonic()
     log_event(logger, logging.INFO, "scheduler_step_started", step="llm_submission")
     try:
         if service is None:
             log_event(logger, logging.WARNING, "scheduler_step_skipped", step="llm_submission", reason="llm_unavailable")
+            with record_job("llm_submission") as run:
+                run.skip("摘要服务不可用，请检查 API 配置")
         else:
-            service.run_submission_cycle()
+            with record_job("llm_submission"):
+                service.run_submission_cycle()
     except Exception as e:
 
         logger.exception("event=scheduler_step_failed step=llm_submission detail=%s", e)
@@ -92,6 +153,8 @@ def _run_cycle_job():
 
 
 def image_cache_backfill_job(limit: int = 100, scan_limit: int = 1000):
+    if not may_start_step():
+        return
     started_at = time.monotonic()
     if _cycle_requested.is_set():
         log_event(logger, logging.INFO, "scheduler_step_skipped", step="image_cache_backfill", reason="cycle_waiting")
@@ -107,11 +170,12 @@ def image_cache_backfill_job(limit: int = 100, scan_limit: int = 1000):
         return
 
     try:
+        if not may_start_step():
+            return
         # 主周期可能刚在首次检查后到达，拿锁后再检查一次。
         if _cycle_requested.is_set():
             log_event(logger, logging.INFO, "scheduler_step_skipped", step="image_cache_backfill", reason="cycle_waiting")
             return
-        service = ArticleService()
         log_event(
             logger,
             logging.INFO,
@@ -120,12 +184,14 @@ def image_cache_backfill_job(limit: int = 100, scan_limit: int = 1000):
             limit=limit,
             scan_limit=scan_limit,
         )
-        result = asyncio.run(
-            service.cache_missing_article_images_async(
-                limit=limit,
-                scan_limit=scan_limit,
+        with record_job("image_cache"):
+            service = ArticleService()
+            result = asyncio.run(
+                service.cache_missing_article_images_async(
+                    limit=limit,
+                    scan_limit=scan_limit,
+                )
             )
-        )
         log_event(logger, logging.INFO, "scheduler_step_succeeded", step="image_cache_backfill", **result)
     except Exception as e:
         logger.exception("event=scheduler_step_failed step=image_cache_backfill detail=%s", e)
@@ -181,7 +247,9 @@ def start_background_scheduler() -> BackgroundScheduler:
 
     Returns the running scheduler so the caller can shut it down later.
     """
+    global _scheduler_instance
     scheduler = BackgroundScheduler()
+    _scheduler_instance = scheduler
     _add_jobs(scheduler)
     scheduler.start()
     log_event(logger, logging.INFO, "scheduler_background_started")
@@ -203,12 +271,15 @@ def start_blocking_scheduler():
     """Start as a standalone blocking process (original behaviour)."""
     # 自定义 Handler 实现每条日志必刷新
     configure_logging(logfile="scheduler.log", force=True)
+    restore_scheduler_control()
 
     cycle_job()  # 先运行一次
 
     image_cache_backfill_job()
 
+    global _scheduler_instance
     scheduler = BlockingScheduler()
+    _scheduler_instance = scheduler
     _add_jobs(scheduler)
 
     try:
