@@ -6,6 +6,12 @@ from db import database
 
 
 class DatabaseConfigTests(unittest.TestCase):
+    def test_engine_preserves_url_search_path_for_isolated_installations(self):
+        with patch.dict(os.environ, {"DATABASE_URL": "postgresql+psycopg://u:p@localhost/db?options=-csearch_path%3Dtest_schema"}, clear=True):
+            with patch.object(database, "create_engine") as factory:
+                database.get_engine()
+        self.assertIn("-csearch_path=test_schema", factory.call_args.kwargs["connect_args"]["options"])
+
     def tearDown(self):
         database._ENGINE = None
 

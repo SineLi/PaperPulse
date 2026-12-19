@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-4 mb-3"><h2 class="mb-3">期刊资料</h2>
+  {% if 'journals' in write_modules %}<a class="btn btn-primary btn-sm mb-3" href="/admin/journals/{{ journal.id }}/edit">编辑资料与来源</a>{% endif %}
+  <dl class="detail-grid">
+    <dt>ID</dt><dd>{{ journal.id }}</dd><dt>出版商</dt><dd>{{ journal.publisher or '未填写' }}</dd>
+    <dt>缩写</dt><dd>{{ journal.abbreviation or '未填写' }}</dd><dt>影响因子</dt><dd>{{ journal.impact_factor if journal.impact_factor is not none else '未填写' }}</dd>
+    <dt>ISSN / eISSN</dt><dd>{{ journal.issn or '—' }} / {{ journal.eissn or '—' }}</dd>
+    <dt>5 年影响因子</dt><dd>{{ journal.impact_factor_5year if journal.impact_factor_5year is not none else '未填写' }}</dd>
+    <dt>JCR 分区（sci）</dt><dd>{{ 'Q' ~ journal.sci if journal.sci else '未标记' }}</dd>
+    <dt>中科院升级版 / 基础版</dt><dd>{{ journal.cas_upper or '—' }} / {{ journal.cas_basic or '—' }}</dd>
+    <dt>官网</dt><dd>{{ journal.official_url or '未配置' }}</dd><dt>RSS</dt><dd>{{ journal.rss_url or '未配置' }}</dd>
+    <dt>文章 / 订阅</dt><dd><a href="/admin/articles?journal_id={{ journal.id }}">{{ journal.article_count }} 篇文章</a> / {{ journal.subscription_count }} 人订阅</dd>
+    <dt>最新文章日期</dt><dd>{{ journal.latest_article_date or '暂无' }} <span class="text-secondary">（发布日期，非抓取时间）</span></dd>
+    <dt>有效抓取状态</dt><dd>{{ '已启用' if journal.crawler_enabled else '已停用' }} / {{ {'auto':'跟随订阅','enabled':'强制启用','disabled':'强制停用'}[journal.crawler_mode] }}</dd>
+  </dl>
+  <div class="d-flex gap-2 flex-wrap">{% if 'crawler' in write_modules %}<button class="btn btn-outline-primary btn-sm row-mode" data-id="{{ journal.id }}" data-mode="enabled">强制启用</button><button class="btn btn-outline-secondary btn-sm row-mode" data-id="{{ journal.id }}" data-mode="disabled">强制停用</button><button class="btn btn-outline-secondary btn-sm row-mode" data-id="{{ journal.id }}" data-mode="auto">恢复自动</button>{% endif %}<a class="btn btn-outline-secondary btn-sm" href="/admin/journals">返回期刊列表</a></div>
+</section>
+{% endblock %}

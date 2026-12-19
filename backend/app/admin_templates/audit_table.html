@@ -1,0 +1,22 @@
+<div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>时间（UTC+8）</th><th>操作者</th><th>操作</th><th>对象</th></tr></thead><tbody>
+{% for item in audit %}
+<tr>
+  <td class="text-nowrap">{{ item.created_at|admin_time }}</td><td>{{ item.actor_name }}</td>
+  <td>
+    {% if item.action == 'journal_crawler_mode' %}设置抓取模式：{{ {'auto':'跟随订阅','enabled':'强制启用','disabled':'强制停用'}[item.details.mode] }}
+    {% elif item.action == 'manual_fetch' %}发起手动抓取
+    {% elif item.action == 'journal_csv_import' %}CSV 批量导入期刊
+    {% elif item.action == 'user_role' %}变更用户角色：{{ {0:'封禁',1:'普通用户',2:'VIP',3:'管理员'}[item.details.before_role] }} → {{ {0:'封禁',1:'普通用户',2:'VIP',3:'管理员'}[item.details.role] }}
+    {% else %}{{ {'scheduler_pause':'暂停调度', 'scheduler_resume':'继续调度', 'journal_create':'新增期刊', 'journal_update':'更新期刊资料', 'journal_delete':'删除期刊', 'llm_settings_update':'更新 LLM 配置', 'llm_settings_reset':'恢复 LLM 环境配置', 'mail_settings_update':'更新邮件配置', 'mail_settings_reset':'恢复邮件环境配置', 'crawler_settings_update':'更新抓取与性能配置', 'crawler_settings_reset':'恢复抓取环境配置'}.get(item.action, item.action) }}{% endif %}
+  </td>
+  <td>
+    {% if item.action == 'user_role' %}用户 {{ item.details.user_id }} · {{ item.details.username }}
+    {% elif item.action in ('journal_crawler_mode', 'manual_fetch') %}期刊 {{ item.details.journal_ids|join(', ') }}
+    {% elif item.action in ('journal_create', 'journal_update', 'journal_delete') %}期刊 {{ item.details.journal_id }} · {{ item.details.name }}
+    {% elif item.action == 'journal_csv_import' %}新增 {{ item.details.created }} · 更新 {{ item.details.updated }} · 未变化 {{ item.details.unchanged }}
+    {% elif item.action in ('scheduler_pause', 'scheduler_resume', 'llm_settings_update', 'llm_settings_reset', 'mail_settings_update', 'mail_settings_reset', 'crawler_settings_update', 'crawler_settings_reset') %}配置版本 {{ item.details.revision }}
+    {% else %}—{% endif %}
+  </td>
+</tr>
+{% else %}<tr><td colspan="4" class="empty-state">暂无管理员操作记录</td></tr>{% endfor %}
+</tbody></table></div>

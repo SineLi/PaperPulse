@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-4 mb-3"><dl class="detail-grid">
+  <dt>ID</dt><dd>{{ article.id }}</dd>
+  <dt>DOI</dt><dd>{{ article.doi or '无 DOI' }}</dd>
+  <dt>期刊</dt><dd>{{ article.journal_name or '未关联期刊' }}</dd><dt>作者</dt><dd>{{ article.authors or '未记录' }}</dd>
+  <dt>发布日期</dt><dd>{{ article.date or '未知' }}</dd><dt>摘要状态</dt><dd>{{ {'ready':'已有摘要','pending':'待提交','submitted':'有提交标记'}[article.summary_state] }}</dd>
+  <dt>抓取状态</dt><dd>{{ article.status or '未记录' }}</dd><dt>提交标记</dt><dd>{{ article.llm_status or '无' }}</dd>
+  <dt>图片缓存</dt><dd>
+    {% if article.cached_url %}
+      <span class="status status-success">已缓存</span>
+      <a class="small ms-2" href="{{ article.cached_url }}" target="_blank" rel="noopener noreferrer">查看本地图片</a>
+    {% elif article.cache_state == 'cached' %}
+      <span class="status status-warning">{{ {'missing':'缓存文件缺失','empty':'缓存文件为空','unreadable':'缓存文件无法读取'}.get(article.file_state, '缓存文件不可用') }}</span>
+    {% else %}
+      <span class="status {{ 'status-error' if article.cache_state == 'failed' else 'status-muted' }}">{{ {'no_source':'无图片','pending':'待回填','failed':'缓存失败','unknown':'缓存状态未知'}[article.cache_state] }}</span>
+    {% endif %}
+  </dd>
+</dl>{% if safe_link %}<a class="btn btn-outline-primary btn-sm" href="{{ safe_link }}" target="_blank" rel="noopener noreferrer">打开原文</a>{% endif %} <a class="btn btn-outline-secondary btn-sm" href="/admin/articles">返回文章列表</a></section>
+<section class="panel p-4 mb-3">
+  <h2 class="mb-3">LLM 摘要</h2>
+  {% for label, content in llm_sections %}
+  <div class="{{ 'mb-3' if not loop.last else '' }}">
+    {% if label %}<h3 class="h6 mb-1">{{ label }}</h3>{% endif %}
+    {% if content is string %}
+    <div class="long-text">{{ content }}</div>
+    {% else %}
+    <ul class="mb-0 ps-4">
+      {% for item in content %}<li class="long-text">{{ item }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="text-secondary mb-0">暂无可展示的摘要</p>
+  {% endfor %}
+</section>
+{% for label, value in [('原始摘要',article.abstract),('编辑摘要',article.editor_summary),('结构化摘要',article.structured_abstract)] %}
+<section class="panel p-4 mb-3"><h2 class="mb-3">{{ label }}</h2><div class="long-text">{{ value or '暂无内容' }}</div></section>
+{% endfor %}
+{% endblock %}

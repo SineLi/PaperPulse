@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel p-4 mb-3">
+  <h2>上传期刊 CSV</h2>
+  <p>支持仓库 journals.csv 的列名。可只上传需要更新的列，但必须包含 name。</p>
+  <ul class="small text-secondary">
+    <li>有 id：按 ID 更新，ID 不存在则用该 ID 新增；无 id：按名称匹配，未找到则自动分配 ID 新增。名称冲突或重复目标会阻止整批导入。</li>
+    <li>未提供的列保留原值；可选字段的空单元格清为 NULL。sci 为 0（未标记）或 1–4（Q1–Q4），不能留空。</li>
+    <li>只新增或更新资料，不删除期刊，不改变抓取启停。全部校验通过后统一保存，失败整批回滚。</li>
+  </ul>
+  <form id="journal-import-form" method="post" action="/admin/api/journal-import/preview" enctype="multipart/form-data">
+    <label class="form-label" for="csv-file">CSV 文件</label>
+    <input class="form-control mb-2" type="file" id="csv-file" name="csv_file" accept=".csv,text/csv" required>
+    <div class="form-text mb-3">最大 10 MiB、50000 条记录；支持 UTF-8（含 BOM）及 GB18030/GBK。预览和确认期间需没有运行或等待的抓取/摘要任务。</div>
+    <div class="d-flex gap-2 flex-wrap"><button class="btn btn-primary" type="submit">上传并预览</button><a class="btn btn-outline-secondary" href="/admin/api/journal-import/template" download>下载 CSV 表头模板</a><a class="btn btn-outline-secondary" href="/admin/journals">返回列表</a></div>
+  </form>
+</section>
+<section class="panel" id="csv-preview" hidden>
+  <div class="p-4">
+    <h2>导入预览</h2>
+    <p id="csv-summary" role="status"></p>
+    <p id="csv-preview-note" class="small text-secondary"></p>
+    <ol id="csv-errors" class="small text-danger" hidden></ol>
+    <button class="btn btn-primary" type="button" id="csv-confirm" disabled>确认导入全部数据</button>
+    <p class="form-text mt-2">预览 15 分钟有效，仅当前管理员可确认；生成新预览会替换旧预览。确认前若数据变化，需重新上传。</p>
+  </div>
+  <div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>CSV 起始行</th><th>ID</th><th>期刊名称</th><th>操作</th><th>字段变更</th></tr></thead><tbody id="csv-preview-rows"></tbody></table></div>
+</section>
+{% endblock %}

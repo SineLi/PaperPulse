@@ -168,6 +168,10 @@ class ImageService:
     def get_image_path(self, article_id: int, ensure_parent: bool = False) -> Path:
         return self._build_file_path(article_id, ensure_parent=ensure_parent)
 
+    def get_cache_directory(self) -> Path:
+        """供管理监视读取容量和检查路径范围，不执行目录扫描。"""
+        return self._cache_dir
+
     def has_cached_image(self, article_id: int) -> bool:
         return self.get_image_path(article_id).exists()
 

@@ -1,15 +1,11 @@
 services:
   postgres:
     image: postgres:16
-    container_name: paperpulse_postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: paperpulse
       POSTGRES_USER: paperpulse
-      POSTGRES_PASSWORD: paperpulse
-      POSTGRES_PORT: "5432"
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${PAPERPULSE_POSTGRES_PASSWORD:?请配置 PAPERPULSE_POSTGRES_PASSWORD}
     volumes:
       - paperpulse_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -18,30 +14,30 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - paperpulse_network
+      - data
 
   redis:
     image: redis:8.6
-    container_name: paperpulse_redis
     restart: unless-stopped
     environment:
-      REDIS_PORT: "6379"
-    ports:
-      - "6379:6379"
+      REDISCLI_AUTH: ${PAPERPULSE_REDIS_PASSWORD:?请配置 PAPERPULSE_REDIS_PASSWORD}
     volumes:
       - paperpulse_redisdata:/data
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${PAPERPULSE_REDIS_PASSWORD:?请配置 PAPERPULSE_REDIS_PASSWORD}"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "test \"$$(redis-cli ping)\" = PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     networks:
-      - paperpulse_network
+      - data
 
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/sineli/paperpulse-backend:v0.0.5}
-    container_name: paperpulse_backend
+    image: ${BACKEND_IMAGE:-paperpulse-backend:local}
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
     init: true
     restart: unless-stopped
     depends_on:
@@ -50,19 +46,36 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      # 默认只给本机反代访问。数据库和 Redis 不发布宿主机端口。
+      - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     env_file:
-      - .env
+      - path: ${BACKEND_ENV_FILE:-.env}
+        required: false
     environment:
-      - DATABASE_URL=postgresql+psycopg://paperpulse:paperpulse@postgres:5432/paperpulse
-      - REDIS_URL=redis://redis:6379/0
+      # 用十六进制随机密码可直接拼入 URL；已有包含特殊字符的密码请显式提供编码后的 URL。
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://paperpulse:${PAPERPULSE_POSTGRES_PASSWORD}@postgres:5432/paperpulse}
+      REDIS_URL: ${REDIS_URL:-redis://:${PAPERPULSE_REDIS_PASSWORD}@redis:6379/0}
+    volumes:
+      - paperpulse_appdata:/app/data
+      - paperpulse_media:/app/media
+    healthcheck:
+      # 使用业务就绪接口。首次安装结束前 /status 会跳转，不计为就绪。
+      test: ["CMD", "python", "-c", "import http.client,sys; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=3); c.request('GET','/status'); sys.exit(c.getresponse().status!=200)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
     networks:
-      - paperpulse_network
+      - data
+      - egress
 
 networks:
-  paperpulse_network:
+  data:
+    internal: true
+  egress:
     driver: bridge
 
 volumes:
   paperpulse_pgdata:
   paperpulse_redisdata:
+  paperpulse_appdata:
+  paperpulse_media:

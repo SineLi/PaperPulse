@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="stats-grid">
+<div class="stat-card"><span>近 24 小时提交</span><strong>{{ activity.totals.submitted }}<small>篇</small></strong><span class="stat-foot">新提交{{ '已启用' if llm_config.enabled else '已暂停' }}</span></div>
+<div class="stat-card"><span>近 24 小时生成摘要</span><strong>{{ activity.totals.summaries_updated }}<small>篇</small></strong><span class="stat-foot">失败批次 {{ activity.totals.batches_failed }}</span></div>
+<a class="stat-card" href="/admin/articles?summary_state=pending"><span>当前待提交</span><strong>{{ activity.pending }}<small>篇</small></strong><span class="stat-foot">尚无摘要和提交标记</span></a>
+<div class="stat-card"><span>本地等待批次</span><strong>{{ activity.active_batches }}<small>批</small></strong><span class="stat-foot">服务{{ '已配置' if llm_config.has_api_key else '缺少 API 密钥' }} · <a href="/admin/settings">设置</a></span></div>
+</section>
+{% set can_requeue = 'llm' in write_modules %}
+<section class="panel mb-4">
+  <div class="panel-heading"><h2>等待结果的批次</h2></div>
+  <div class="table-responsive"><table class="table mb-0">
+    <thead><tr><th>批次 ID</th><th>尚无摘要文章数</th><th>最早文章入库时间</th>{% if can_requeue %}<th>恢复</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for batch in batches %}
+      <tr>
+        <td class="text-break">{{ batch.batch_id }}</td><td>{{ batch.article_count }}</td><td>{{ batch.oldest_article_at|admin_time }}</td>
+        {% if can_requeue %}<td><button class="btn btn-outline-secondary btn-sm llm-requeue" type="button"
+          data-reference="{{ batch.batch_reference }}" data-count="{{ batch.article_count }}">重新排队</button></td>{% endif %}
+      </tr>
+    {% else %}<tr><td colspan="{{ 4 if can_requeue else 3 }}" class="empty-state">暂无本地等待批次</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+<p class="small text-secondary">最多展示 50 个等待批次。本地提交标记不代表远端仍在运行；提供方状态以最近一次领取记录为准。</p>
+<section class="panel" {% if running %}data-auto-refresh="true"{% endif %}><div class="panel-heading"><h2>近期 LLM 记录</h2></div>{% include 'job_table.html' %}</section>
+{% endblock %}

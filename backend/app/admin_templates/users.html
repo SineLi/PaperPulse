@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="stats-grid" aria-label="用户统计">
+  <a class="stat-card" href="/admin/users"><span>用户总数</span><strong>{{ stats.total }}<small>人</small></strong></a>
+  <a class="stat-card" href="/admin/users?role=1"><span>普通 / VIP</span><strong>{{ stats.normal }}<small>/ {{ stats.vip }} 人</small></strong></a>
+  <a class="stat-card" href="/admin/users?role=0"><span>封禁账号</span><strong>{{ stats.banned }}<small>人</small></strong></a>
+  <a class="stat-card" href="/admin/users?role=3"><span>管理员</span><strong>{{ stats.admins }}<small>人</small></strong></a>
+</section>
+<section class="panel">
+  <form class="filter-bar" method="get" action="/admin/users">
+    <div class="search-field"><label class="form-label" for="q">用户名或邮箱</label><input class="form-control form-control-sm" type="search" id="q" name="q" value="{{ q }}" maxlength="120"></div>
+    <div><label class="form-label" for="role">用户角色</label><select class="form-select form-select-sm" name="role" id="role">{% for value, label in [('all','全部角色'),('1','普通用户'),('2','VIP'),('3','管理员'),('0','已封禁')] %}<option value="{{ value }}" {% if role == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <button class="btn btn-primary btn-sm" type="submit">查询</button><a class="btn btn-outline-secondary btn-sm" href="/admin/users">清空</a>
+  </form>
+  <div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>ID</th><th>用户名 / 邮箱</th><th>角色</th><th>注册时间（UTC+8）</th><th>操作</th></tr></thead><tbody>
+  {% for item in users %}<tr><td>{{ item.id }}</td><td><a class="journal-name" href="/admin/users/{{ item.id }}">{{ item.username }}</a><div class="journal-meta">{{ item.email }}</div></td><td><span class="status {{ 'status-error' if item.role == 0 else 'status-muted' }}">{{ {0:'已封禁',1:'普通用户',2:'VIP',3:'管理员'}[item.role] }}</span></td><td class="text-nowrap">{{ item.created_at|admin_time }}</td><td><a href="/admin/users/{{ item.id }}">详情 / 管理</a></td></tr>{% else %}<tr><td colspan="5" class="empty-state">没有符合条件的用户</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include 'pagination.html' %}
+</section>
+{% endblock %}

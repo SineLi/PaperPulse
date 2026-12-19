@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>首次配置 · PaperPulse</title>
+  <link rel="stylesheet" href="{{ url_for('admin-static', path='bootstrap.min.css') }}">
+  <link rel="stylesheet" href="{{ url_for('admin-static', path='admin.css') }}">
+  <script src="{{ url_for('admin-static', path='setup.js') }}" defer></script>
+</head><body>
+<main class="container py-4" style="max-width:760px">
+  <a class="brand mb-4" href="/setup"><span class="brand-mark">P</span> PaperPulse</a>
+  <h1 class="mt-4">首次配置</h1>
+  <p class="text-secondary">连接基础服务并创建首位管理员。摘要、邮件和抓取参数可在登录后按需配置。</p>
+  <div id="setup-feedback" role="alert" aria-live="polite" hidden></div>
+  <form id="setup-form" method="post" action="/setup/api/complete">
+    <section class="panel p-4 mb-3">
+      <h2>1. 确认安装权限</h2>
+      <label class="form-label mt-3" for="setup_code">一次性安装码</label>
+      <input class="form-control" type="password" id="setup_code" name="setup_code" autocomplete="off" maxlength="100" required>
+      <div class="form-text">从启动终端或容器启动日志获取；安装完成后自动失效。</div>
+    </section>
+    <section class="panel p-4 mb-3">
+      <h2>2. 连接基础服务</h2>
+      {% if connections_provided %}<p class="text-secondary">部署已提供连接配置。留空使用现有配置，可直接检查连接。</p>{% endif %}
+      <label class="form-label mt-2" for="database_url">PostgreSQL 连接地址</label>
+      <input class="form-control" type="password" id="database_url" name="database_url" autocomplete="off" maxlength="4096" placeholder="postgresql+psycopg://用户:密码@主机:5432/数据库" {% if not database_provided %}required{% endif %}>
+      <label class="form-label mt-3" for="redis_url">Redis 连接地址</label>
+      <input class="form-control" type="password" id="redis_url" name="redis_url" autocomplete="off" maxlength="4096" placeholder="redis://主机:6379/0" {% if not redis_provided %}required{% endif %}>
+      <button class="btn btn-outline-secondary mt-3" type="button" id="setup-check">检查连接</button>
+    </section>
+    <section class="panel p-4 mb-3">
+      <h2>3. 创建管理员</h2>
+      <label class="form-label mt-3" for="username">用户名</label><input class="form-control" id="username" name="username" autocomplete="username" pattern="[A-Za-z0-9_.-]+" maxlength="100" required>
+      <label class="form-label mt-3" for="email">邮箱</label><input class="form-control" type="email" id="email" name="email" autocomplete="email" maxlength="320" required>
+      <label class="form-label mt-3" for="password">密码</label><input class="form-control" type="password" id="password" name="password" autocomplete="new-password" minlength="12" maxlength="72" required>
+      <label class="form-label mt-3" for="password_confirm">确认密码</label><input class="form-control" type="password" id="password_confirm" autocomplete="new-password" minlength="12" maxlength="72" required>
+      <div class="form-text">至少 12 个字符，最多 72 字节。无需邮件验证码。</div>
+    </section>
+    <p class="small text-secondary">根密钥自动生成并持久保存，重启后继续使用。安装完成后，首次配置入口将关闭。</p>
+    <button class="btn btn-primary" type="submit">完成初始化</button>
+    <noscript><p>请启用 JavaScript 后继续。</p></noscript>
+  </form>
+</main></body></html>

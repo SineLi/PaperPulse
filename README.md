@@ -114,17 +114,22 @@ PaperPulse 想解决的是这几个常见问题：
 
 ### 1) 启动后端（Docker）
 
-前置条件：已安装 Docker Desktop（或等效 Docker 环境）。
+安装 Docker Desktop 或等效环境，从仓库根目录执行以下命令。复制配置后，填写两个不同的随机密码
+`PAPERPULSE_POSTGRES_PASSWORD` 和 `PAPERPULSE_REDIS_PASSWORD` 再启动。
 
 ```powershell
+$env:APP_VERSION = (Get-Content VERSION -Raw).Trim()
 cd backend
 Copy-Item .env.example .env
-docker compose up -d
 ```
 
-默认会拉取 `docker-compose.yml` 中配置的后端镜像；如需覆盖镜像版本，可设置 `BACKEND_IMAGE` 环境变量。
+```powershell
+docker compose build backend
+docker compose up -d --no-build
+```
 
-启动后端后可用这些地址自检：
+首次访问 `http://localhost:8000/setup`，从 `docker compose logs backend` 获取安装码。
+完成安装后可通过下列地址自检。
 
 - `http://127.0.0.1:8000/`（健康检查）
 - `http://127.0.0.1:8000/status`（客户端握手，返回后端标识与版本）

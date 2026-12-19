@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from sqlalchemy import create_engine, text
 from services import article_services
+from services.operational_settings import environment_values
 
 
 class FakeImages:
@@ -48,7 +49,7 @@ class ArticleBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.db_patch = patch.object(article_services, "get_db_connection", self.connection)
         self.db_patch.start()
         self.addCleanup(self.db_patch.stop)
-        self.worker_patch = patch.object(article_services, "IMAGE_CACHE_EXECUTOR_WORKERS", 1)
+        self.worker_patch = patch.object(article_services, "crawler_settings", return_value=environment_values("crawler", {"image_workers": 1}))
         self.worker_patch.start()
         self.addCleanup(self.worker_patch.stop)
 
@@ -126,6 +127,30 @@ class ArticleBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["ga_cache_attempts"], 0)
         self.assertIsNone(row["ga_cache_next_retry_at"])
         self.assertEqual(self.images.calls, [])
+
+    async def test_task_metrics_count_downloads_separately_from_existing_files(self):
+        from services.job_runs import record_job
+        self.add_image(1)
+        self.add_image(2)
+        self.images.cached_ids.add(1)
+        self.images.success = True
+        with record_job("image_cache") as run:
+            await self.service.cache_missing_article_images_async(limit=2)
+        self.assertEqual(run.metrics["images_added"], 1)
+        self.assertEqual(run.metrics["images_ready"], 2)
+        self.assertEqual(run.metrics["images_candidates"], 2)
+        self.assertEqual(run.metrics["images_queued"], 1)
+        self.assertEqual(self.images.calls, [2])
+
+    async def test_file_found_by_worker_counts_as_existing(self):
+        from services.job_runs import record_job
+        self.add_image(1)
+        with patch.object(self.images, "cache_image", return_value={"path": "1.webp", "status": "exists"}):
+            with record_job("image_cache") as run:
+                await self.service.cache_missing_article_images_async(limit=1)
+        self.assertEqual(run.metrics["images_added"], 0)
+        self.assertEqual(run.metrics["images_ready"], 1)
+        self.assertEqual(self.image(1)["ga_cache_status"], "cached")
 
     async def test_older_due_failure_precedes_recent_due_failure(self):
         self.add_image(1, "failed")

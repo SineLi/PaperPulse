@@ -1,0 +1,8 @@
+<div class="pagination-bar">
+  <span class="text-secondary small">共 {{ pager.total }} 项 · 第 {{ pager.page }} / {{ pager.pages }} 页 · 每页 {{ pager.page_size }} 项</span>
+  <nav aria-label="列表分页"><ul class="pagination pagination-sm mb-0">
+    <li class="page-item {{ 'disabled' if not pager.previous }}">{% if pager.previous %}<a class="page-link" href="{{ pager.previous }}">上一页</a>{% else %}<span class="page-link">上一页</span>{% endif %}</li>
+    {% for item in pager.links %}<li class="page-item {{ 'active' if item.number == pager.page }}"><a class="page-link" href="{{ item.url }}" {% if item.number == pager.page %}aria-current="page"{% endif %}>{{ item.number }}</a></li>{% endfor %}
+    <li class="page-item {{ 'disabled' if not pager.following }}">{% if pager.following %}<a class="page-link" href="{{ pager.following }}">下一页</a>{% else %}<span class="page-link">下一页</span>{% endif %}</li>
+  </ul></nav>
+</div>

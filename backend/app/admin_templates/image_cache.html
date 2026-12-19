@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block content %}
+<p class="mb-3"><a href="/admin/runs?kind=image_cache">查看图片回填记录</a></p>
+<section class="stats-grid" aria-label="图片缓存统计">
+  <a class="stat-card" href="/admin/image-cache"><span>有图片源</span><strong>{{ stats.with_source }}<small>篇</small></strong></a>
+  <a class="stat-card" href="/admin/image-cache?state=cached"><span>数据库标记已缓存</span><strong>{{ stats.cached }}<small>篇</small></strong></a>
+  <a class="stat-card" href="/admin/image-cache?state=pending"><span>等待回填</span><strong>{{ stats.pending }}<small>篇</small></strong></a>
+  <a class="stat-card" href="/admin/image-cache?state=failed"><span>缓存失败</span><strong>{{ stats.failed }}<small>篇</small></strong><span class="stat-foot">已到重试时间 {{ stats.retry_due }} 篇</span></a>
+</section>
+<div class="demo-notice">数据库状态不等于文件可用。文件检查仅针对当前页，不扫描全部目录，也不主动下载图片。磁盘可用空间：{{ stats.disk_free_bytes|file_size }}。</div>
+<section class="panel">
+  <form class="filter-bar" method="get" action="/admin/image-cache">
+    <div class="search-field"><label class="form-label" for="q">文章标题或 DOI</label><input class="form-control form-control-sm" type="search" id="q" name="q" value="{{ q }}" maxlength="120"></div>
+    <div><label class="form-label" for="cache-state">缓存状态</label><select class="form-select form-select-sm" name="state" id="cache-state">{% for value, label in [('all','全部文章'),('cached','已缓存标记'),('pending','待回填'),('failed','失败'),('retry_due','失败且已到重试时间'),('unknown','状态未记录 / 未识别'),('no_source','没有图片源')] %}<option value="{{ value }}" {% if state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <button class="btn btn-primary btn-sm" type="submit">查询</button><a class="btn btn-outline-secondary btn-sm" href="/admin/image-cache">清空</a>
+  </form>
+  <div class="bulk-bar">本页文件合计 {{ page_file_bytes|file_size }} · 本页已缓存标记但文件缺失 {{ page_missing_cached }} 篇</div>
+  <div class="table-responsive"><table class="table align-middle mb-0 cache-table"><thead><tr><th>ID / 文章</th><th>数据库状态</th><th>本地文件</th><th>失败次数</th><th>下次重试（UTC+8）</th></tr></thead><tbody>
+  {% for item in images %}<tr><td class="article-title-cell"><a href="/admin/articles/{{ item.id }}">{{ item.id }} · {{ item.title }}</a><div class="journal-meta">{{ item.journal_name or '未关联期刊' }}</div></td>
+    <td><span class="status {{ 'status-error' if item.cache_state == 'failed' else 'status-muted' }}">{{ {'cached':'已缓存标记','pending':'待回填','failed':'失败','unknown':'未知','no_source':'无图片源'}[item.cache_state] }}</span>{% if item.cache_state == 'unknown' %}<div class="journal-meta">{{ item.ga_cache_status or 'NULL' }}</div>{% endif %}</td>
+    <td><span class="{{ 'text-danger' if item.cache_state == 'cached' and item.file_state != 'present' }}">{{ {'present':'文件存在','missing':'文件缺失','empty':'空文件','unreadable':'不可读取'}[item.file_state] }}</span>{% if item.file_size_bytes is not none %}<div class="journal-meta">{{ item.file_size_bytes|file_size }}</div>{% endif %}{% if item.cached_url %}<a href="{{ item.cached_url }}" target="_blank" rel="noopener noreferrer" class="small">查看本地文件</a>{% endif %}</td>
+    <td>{{ item.ga_cache_attempts }}</td><td class="text-nowrap">{{ item.ga_cache_next_retry_at|admin_time }}</td></tr>
+  {% else %}<tr><td colspan="5" class="empty-state">没有符合条件的图片缓存记录</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include 'pagination.html' %}
+</section>
+<p class="small text-secondary mt-3">没有图片源 {{ stats.no_source }} 篇，未知状态 {{ stats.unknown }} 篇。磁盘空间属于缓存目录所在文件系统，并非缓存文件总量；“文件存在”只核对普通文件和大小，不保证图片内容可解码。重试仍由原有定时回填器执行。</p>
+{% endblock %}

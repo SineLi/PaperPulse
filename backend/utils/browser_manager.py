@@ -8,11 +8,12 @@ from typing import Any
 
 from patchright.async_api import Browser as PlaywrightBrowser
 from patchright.async_api import Playwright, async_playwright
+from services.operational_settings import crawler_settings
 
 logger = logging.getLogger(__name__)
 
-BROWSER_POOL_SIZE = int(os.getenv("BROWSER_POOL_SIZE", "2"))
-BROWSER_MAX_PAGES = int(os.getenv("BROWSER_MAX_PAGES", "4"))
+BROWSER_POOL_SIZE = 2
+BROWSER_MAX_PAGES = 4
 BROWSER_CHANNEL = os.getenv("BROWSER_CHANNEL", "").strip() or None
 BROWSER_HEADLESS = os.getenv("BROWSER_HEADLESS", "1").strip().lower() not in {
     "0",
@@ -355,8 +356,15 @@ def get_browser_manager() -> BrowserManager:
     """返回进程内共享的浏览器管理器。"""
 
     global _browser_manager
-    if _browser_manager is None:
-        with _browser_manager_lock:
-            if _browser_manager is None:
-                _browser_manager = BrowserManager()
+    config = crawler_settings()
+    size = config["browser_pool_size"]
+    pages = config["browser_max_pages"]
+    with _browser_manager_lock:
+        changed = _browser_manager is not None and (
+            _browser_manager.max_browsers != size or _browser_manager.max_browser_pages != pages)
+        if changed and (_browser_manager.browser_pool or _browser_manager.playwright is not None):
+            raise RuntimeError("浏览器池仍在使用，不能中途改变容量")
+        if _browser_manager is None or changed:
+            # 每轮 finally 已关闭旧池；下一轮用新容量重建异步信号量和浏览器实例。
+            _browser_manager = BrowserManager(max_browsers=size, max_browser_pages=pages)
     return _browser_manager

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from utils import main_fetcher
+from services.operational_settings import environment_values
 
 
 class FakePool:
@@ -69,7 +70,8 @@ class MainFetcherQueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_later_journal_runs_after_repeated_short_cycle_budget(self):
         FakeFetcher.started = []
-        with patch.object(main_fetcher, "get_db_connection", connection), patch.object(main_fetcher, "get_browser_manager", return_value=FakePool()), patch.object(main_fetcher, "PUBLISHER_FETCHER_MAP", {"test": FakeFetcher}), patch.object(main_fetcher, "ARTICLE_FETCH_EXECUTOR_WORKERS", 1):
+        config = environment_values("crawler", {"article_workers": 1})
+        with patch.object(main_fetcher, "get_db_connection", connection), patch.object(main_fetcher, "get_browser_manager", return_value=FakePool()), patch.object(main_fetcher, "PUBLISHER_FETCHER_MAP", {"test": FakeFetcher}), patch.object(main_fetcher, "crawler_settings", return_value=config):
             await main_fetcher.run_enabled_fetchers_async(executor_timeout_secs=0.02)
             await main_fetcher.run_enabled_fetchers_async(executor_timeout_secs=0.02)
         self.assertIn("B", FakeFetcher.started)

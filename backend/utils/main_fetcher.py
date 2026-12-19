@@ -1,5 +1,4 @@
 import logging
-import os
 import time
 import asyncio
 from dataclasses import dataclass
@@ -7,44 +6,23 @@ from collections import deque
 from typing import Any
 
 from db.database import get_db_connection
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from utils.logging_utils import log_event
 
-from utils.fetcher.AAAS_fetcher import ScienceFetcher
-from utils.fetcher.ACS_fetcher import ACSFetcher
-from utils.fetcher.Cell_fetcher import CellFetcher
-from utils.fetcher.Elsevier_fetcher import ElsevierFetcher
-from utils.fetcher.Frontiers_fetcher import FrontiersFetcher
-from utils.fetcher.MDPI_fetcher import MDPIFetcher
-from utils.fetcher.Nat_fetcher import NatureFetcher
-from utils.fetcher.RSC_fetcher import RSCFetcher
-from utils.fetcher.Taylor_fetcher import TaylorFetcher
-from utils.fetcher.Wiely_fetcher import WileyFetcher
+from utils.fetcher_registry import load_fetcher_map
 
 from utils.browser_manager import get_browser_manager
 from utils.task_executor import ArticleFetchTask, TaskExecutor
+from services.operational_settings import crawler_settings, use_crawler_snapshot
+from services.job_runs import count_metric
 
 logger = logging.getLogger(__name__)
 FETCHER_WARN_AFTER_SECS = 5 * 60
-ARTICLE_FETCH_EXECUTOR_WORKERS = int(os.getenv("ARTICLE_FETCH_EXECUTOR_WORKERS", "8"))
-ARTICLE_FETCH_EXECUTOR_TIMEOUT_SECS = float(os.getenv("ARTICLE_FETCH_EXECUTOR_TIMEOUT_SECS", "1800"))
 
 _next_journal = 0
 
 # 出版商与抓取器类的映射关系
-PUBLISHER_FETCHER_MAP = {
-    "Springer Nature": NatureFetcher,
-    "Cell Press": CellFetcher,
-    "Elsevier": ElsevierFetcher,
-    "Science": ScienceFetcher,
-    "AAAS": ScienceFetcher,
-    "American Chemical Society": ACSFetcher,
-    "Royal Society of Chemistry": RSCFetcher,
-    "Wiley": WileyFetcher,
-    "Taylor & Francis": TaylorFetcher,
-    "MDPI": MDPIFetcher,
-    "Frontiers": FrontiersFetcher
-}
+PUBLISHER_FETCHER_MAP = load_fetcher_map()
 
 
 @dataclass
@@ -92,11 +70,19 @@ def build_fair_article_queue(batches: list[FetcherBatch]) -> list[ArticleFetchTa
 async def run_enabled_fetchers_async(
     journal_timeout_secs: float = 1800,
     executor_timeout_secs: float | None = None,
+    journal_ids: list[int] | None = None,
 ):
+    # 每轮只读一次配置，ContextVar 会随 asyncio 任务和 to_thread 传递给抓取器。
+    config = crawler_settings()
+    with use_crawler_snapshot(config):
+        return await _run_fetcher_cycle(journal_timeout_secs, executor_timeout_secs, journal_ids, config)
+
+
+async def _run_fetcher_cycle(journal_timeout_secs, executor_timeout_secs, journal_ids, config):
     total_started_at = time.monotonic()
     browser_manager = get_browser_manager()
     if executor_timeout_secs is None:
-        executor_timeout_secs = ARTICLE_FETCH_EXECUTOR_TIMEOUT_SECS
+        executor_timeout_secs = config["article_timeout_secs"]
     if journal_timeout_secs <= 0 or executor_timeout_secs <= 0:
         raise ValueError("fetcher timeouts must be positive")
 
@@ -109,18 +95,23 @@ async def run_enabled_fetchers_async(
     )
     try:
         with get_db_connection() as conn:
-            active_journals = conn.execute(
-                text(
-                    """
-                    SELECT id, name, publisher, rss_url, official_url
-                    FROM journals
-                    WHERE crawler_enabled = TRUE
-                    ORDER BY id
-                    """
-                )
-            ).mappings().all()
+            # 管理员的强制设置优先于订阅自动开关。手动抓取仍尊重最终开关。
+            query = """
+                SELECT id, name, publisher, rss_url, official_url
+                FROM journals
+                WHERE COALESCE(crawler_override, crawler_enabled) = TRUE
+            """
+            params = {}
+            if journal_ids is not None:
+                query += " AND id IN :journal_ids"
+                params["journal_ids"] = journal_ids
+            statement = text(query + " ORDER BY id")
+            if journal_ids is not None:
+                statement = statement.bindparams(bindparam("journal_ids", expanding=True))
+            active_journals = conn.execute(statement, params).mappings().all()
 
         log_event(logger, logging.INFO, "fetchers_loaded", journal_count=len(active_journals))
+        count_metric("journals", len(active_journals))
 
         if not active_journals:
             return
@@ -147,6 +138,7 @@ async def run_enabled_fetchers_async(
             )
             try:
                 if not j_url:
+                    count_metric("journals_skipped")
                     logger.warning(f"No URL found for {j_name}. Skipping.")
                     log_event(
                         logger,
@@ -160,6 +152,7 @@ async def run_enabled_fetchers_async(
 
                 fetcher_cls = PUBLISHER_FETCHER_MAP.get(j_publisher)
                 if fetcher_cls is None:
+                    count_metric("journals_skipped")
                     logger.warning(f"No fetcher for publisher {j_publisher} ({j_name}). Skipping.")
                     log_event(
                         logger,
@@ -219,6 +212,7 @@ async def run_enabled_fetchers_async(
                     article_count=len(papers_to_fetch),
                 )
             except asyncio.TimeoutError:
+                count_metric("journals_failed")
                 log_event(
                     logger,
                     logging.WARNING,
@@ -230,6 +224,7 @@ async def run_enabled_fetchers_async(
                     elapsed_secs=time.monotonic() - journal_started_at,
                 )
             except Exception as e:
+                count_metric("journals_failed")
                 logger.exception(
                     "event=journal_fetcher_failed journal=%s publisher=%s detail=%s",
                     j_name,
@@ -255,11 +250,12 @@ async def run_enabled_fetchers_async(
                 await browser_manager.init_browser_pool()
             except Exception as exc:
                 logger.exception("event=fetchers_browser_pool_init_failed detail=%s", exc)
+                count_metric("journals_failed", len(fetcher_batches))
                 return
             log_event(logger, logging.INFO, "fetchers_browser_pool_init_completed")
 
             # 单个期刊原有的 max_workers 不参与此路径；真正的详情抓取并发由这里统一控制。
-            executor = TaskExecutor(max_workers=ARTICLE_FETCH_EXECUTOR_WORKERS)
+            executor = TaskExecutor(max_workers=config["article_workers"])
             try:
                 executor_stats = await asyncio.wait_for(
                     executor.run(article_tasks),
@@ -282,6 +278,16 @@ async def run_enabled_fetchers_async(
                 )
             except Exception as exc:
                 logger.exception("event=article_fetch_executor_failed detail=%s", exc)
+                count_metric("journals_failed")
+
+        count_metric("articles_queued", len(article_tasks))
+        for task in article_tasks:
+            if task.result is None or task.result.cancelled:
+                count_metric("cancelled")
+            elif task.article.get("_fetch_status") == "blocked":
+                count_metric("articles_blocked")
+            elif not task.result.success:
+                count_metric("articles_failed")
 
         # ArticleFetchTask 持有原批次引用，队列已原地补全详情和抓取状态；
         # 第二阶段仍按期刊调用 finalize()，但整批超时后不处理尚未完成的任务。
@@ -313,6 +319,7 @@ async def run_enabled_fetchers_async(
                     elapsed_secs=elapsed,
                 )
             except asyncio.TimeoutError:
+                count_metric("journals_failed")
                 log_event(
                     logger,
                     logging.WARNING,
@@ -322,6 +329,7 @@ async def run_enabled_fetchers_async(
                     elapsed_secs=time.monotonic() - batch.started_at,
                 )
             except Exception as e:
+                count_metric("journals_failed")
                 logger.exception(
                     "event=journal_finalize_failed journal=%s publisher=%s detail=%s",
                     batch.journal_name,
@@ -337,11 +345,13 @@ async def run_enabled_fetchers_async(
 def run_enabled_fetchers(
     journal_timeout_secs: float = 1800,
     executor_timeout_secs: float | None = None,
+    journal_ids: list[int] | None = None,
 ):
     return asyncio.run(
         run_enabled_fetchers_async(
             journal_timeout_secs=journal_timeout_secs,
             executor_timeout_secs=executor_timeout_secs,
+            journal_ids=journal_ids,
         )
     )
 

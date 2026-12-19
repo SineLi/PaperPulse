@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block content %}
+
+<section class="panel">
+  <form action="/admin/journals" method="get" class="filter-bar">
+    <div class="search-field"><label for="q" class="form-label">期刊搜索</label><input type="search" class="form-control form-control-sm" id="q" name="q" value="{{ q }}" maxlength="120" placeholder="名称、缩写或源站地址"></div>
+    <div><label for="publisher" class="form-label">出版商</label><select class="form-select form-select-sm" id="publisher" name="publisher"><option value="">全部出版商</option>{% for item in publishers %}{% if item.publisher is not none %}<option value="{{ item.publisher }}" {% if publisher == item.publisher %}selected{% endif %}>{{ item.publisher }}</option>{% endif %}{% endfor %}</select></div>
+    <div><label for="state" class="form-label">有效抓取状态</label><select class="form-select form-select-sm" id="state" name="state">{% for value, label in [('all','全部状态'),('enabled','已启用'),('disabled','已停用')] %}<option value="{{ value }}" {% if state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <button class="btn btn-primary btn-sm" type="submit">查询</button><a class="btn btn-outline-secondary btn-sm" href="/admin/journals">清空</a>
+    {% if 'journals' in write_modules %}<a class="btn btn-outline-primary btn-sm" href="/admin/journals/new">新增期刊</a><a class="btn btn-outline-primary btn-sm" href="/admin/journals/import">CSV 批量导入</a>{% endif %}
+  </form>
+  {% set can_control = 'crawler' in write_modules %}
+  {% if can_control %}
+  <div class="bulk-bar"><span id="selection-count" aria-live="polite">已选 0 项</span><button class="btn btn-outline-secondary btn-sm bulk-action" data-mode="enabled" disabled>强制启用</button><button class="btn btn-outline-secondary btn-sm bulk-action" data-mode="disabled" disabled>强制停用</button><button class="btn btn-outline-secondary btn-sm bulk-action" data-mode="auto" disabled>恢复自动</button><button class="btn btn-outline-primary btn-sm bulk-fetch" disabled>抓取所选</button></div>
+  {% endif %}
+  <div class="table-responsive"><table class="table align-middle journal-table mb-0"><thead><tr>{% if can_control %}<th class="select-cell"><input type="checkbox" class="form-check-input" id="select-all" aria-label="选择当前页全部期刊" {% if not journals %}disabled{% endif %}></th>{% endif %}<th>ID</th><th>期刊 / 出版商</th><th>有效状态</th><th>控制模式</th><th>操作</th></tr></thead><tbody>
+  {% for journal in journals %}<tr>
+    {% if can_control %}<td class="select-cell"><input type="checkbox" class="form-check-input row-select" value="{{ journal.id }}" aria-label="选择 {{ journal.name }}"></td>{% endif %}
+    <td class="text-secondary font-monospace">{{ journal.id }}</td>
+    <td><a class="journal-name" href="/admin/journals/{{ journal.id }}">{{ journal.name }}</a><div class="journal-meta">{{ journal.publisher or '未填写出版商' }}</div></td>
+    <td><span class="status {{ 'status-success' if journal.crawler_enabled else 'status-muted' }}">{{ '已启用' if journal.crawler_enabled else '已停用' }}</span></td>
+    <td>{{ {'auto':'跟随订阅','enabled':'强制启用','disabled':'强制停用'}[journal.crawler_mode] }}</td>
+    <td><a class="btn btn-link btn-sm" href="/admin/journals/{{ journal.id }}">详情</a>{% if can_control %}<button class="btn btn-link btn-sm row-mode" data-id="{{ journal.id }}" data-mode="{{ 'disabled' if journal.crawler_enabled else 'enabled' }}">{{ '停用' if journal.crawler_enabled else '启用' }}</button>{% endif %}</td>
+  </tr>{% else %}<tr><td colspan="{{ 6 if can_control else 5 }}" class="empty-state"><strong>没有符合条件的期刊</strong><p>请调整搜索词或筛选条件。</p><a href="/admin/journals">清空筛选</a></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% include 'pagination.html' %}
+</section>
+{% if can_control %}<p class="small text-secondary mt-3">“跟随订阅”沿用自动规则；强制设置优先于用户订阅变化。批量选择仅限当前页。手动抓取只运行抓取流程，不提交 LLM 摘要。</p>{% endif %}
+{% endblock %}

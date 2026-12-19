@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel">
+  <div class="p-4 pb-2"><h2>.env 配置接入范围</h2><p class="small text-secondary">面板写入数据库覆盖值，不修改 .env 文件。这里只展示名称和用途。</p></div>
+  <div class="table-responsive"><table class="table mb-0"><thead><tr><th>配置</th><th>当前范围</th><th>生效方式</th></tr></thead><tbody>
+    {% for item in inventory %}<tr><td class="text-break small">{{ item.names }}</td><td>{{ item.status }}</td><td>{{ item.effect }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}
