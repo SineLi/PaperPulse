@@ -88,6 +88,32 @@ class OperationalSettingsTests(AdminDatabaseTestCase):
             self.assertEqual(config["article_workers"], 3)
             self.assertEqual(config["rss_timeout_secs"], 12)
 
+    def test_worker_preserves_fractional_timeouts_from_environment(self):
+        from services.mail_service import mail_settings
+
+        env = {
+            "ARTICLE_FETCH_EXECUTOR_TIMEOUT_SECS": "60.5",
+            "RSS_FETCH_TIMEOUT_SECS": "2.5",
+            "IMAGE_CACHE_EXECUTOR_TIMEOUT_SECS": "90.25",
+            "SMTP_TIMEOUT_SECS": "3.75",
+            "ARTICLE_FETCH_EXECUTOR_WORKERS": "4",
+            "SMTP_PORT": "2525",
+        }
+        with patch.dict(os.environ, env):
+            crawler = crawler_settings()
+            mail = mail_settings()
+        for values, field, expected in (
+            (crawler, "article_timeout_secs", 60.5),
+            (crawler, "rss_timeout_secs", 2.5),
+            (crawler, "image_timeout_secs", 90.25),
+            (mail, "timeout_secs", 3.75),
+            (crawler, "article_workers", 4),
+            (mail, "port", 2525),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(values[field], expected)
+                self.assertIsInstance(values[field], type(expected))
+
     def test_worker_uses_known_config_during_optional_table_failure(self):
         from services.mail_service import mail_settings
         self.service.save("mail", self.actor, self.mail())

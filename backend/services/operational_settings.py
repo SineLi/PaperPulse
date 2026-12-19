@@ -37,10 +37,11 @@ def environment_values(name: str, overrides: dict | None = None) -> dict:
     for field, variable in fields.items():
         if variable in os.environ:
             value = os.environ[variable]
-            # StrictInt 拒绝 HTTP 请求中的字符串，但环境变量天然是字符串，需先转换。
-            if isinstance(defaults[field], int):
+            # 默认值可以用整数字面量表示浮点配置，转换以字段声明为准。
+            field_type = model.model_fields[field].annotation
+            if field_type in (int, float):
                 try:
-                    value = int(value)
+                    value = field_type(value)
                 except ValueError:
                     value = None
             values[field] = value
