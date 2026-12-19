@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import secrets
+from urllib.parse import urlsplit
 
 from utils.redis_client import get_client
 from utils.auth import limit_account_login_attempts
@@ -10,6 +12,7 @@ from utils.auth import limit_account_login_attempts
 SESSION_COOKIE = "paperpulse_admin"
 LOGIN_COOKIE = "paperpulse_admin_login"
 SESSION_TTL = 60 * 60
+LOCAL_ADMIN_HOSTS = ("localhost", "127.0.0.1", "::1", "testserver")
 
 
 def session_key(token: str) -> str:
@@ -60,16 +63,42 @@ class AdminSessionStore:
         limit_account_login_attempts(client, username)
 
 
+def configured_public_origin() -> str | None:
+    value = os.getenv("ADMIN_PUBLIC_ORIGIN", "").strip()
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+        or parsed.path not in ("", "/") or "?" in value or "#" in value
+        or "\\" in value or any(ch.isspace() for ch in value)
+        or parsed.port == 0 or parsed.netloc.endswith(":")
+    ):
+        raise ValueError("ADMIN_PUBLIC_ORIGIN must be a single HTTPS origin")
+    return "https://" + parsed.netloc.lower().removesuffix(":443")
+
+
+def public_host_matches(request, public_origin: str) -> bool:
+    hosts = request.headers.getlist("host")
+    return len(hosts) == 1 and hosts[0].lower().removesuffix(":443") == public_origin.removeprefix("https://")
+
+
 def same_origin(request) -> bool:
     origin = request.headers.get("origin")
-    if origin is None:
-        return True
+    public_origin = getattr(request.app.state, "admin_public_origin", None)
+    if public_origin:
+        # 边缘代理可以用 HTTP 回源。此处只校验已配置的面板来源，不采信来路不明的转发头。
+        if not public_host_matches(request, public_origin):
+            return False
+        if origin is None:
+            return request.method in ("GET", "HEAD", "OPTIONS")
+        return origin == public_origin
     expected = request.url.scheme + "://" + request.url.netloc
-    return origin == expected
+    return origin is None or origin == expected
 
 
 def secure_cookie(request) -> bool:
     # 本地回环地址可使用 HTTP；其他部署必须通过 HTTPS 才能发送 cookie。
-    if request.url.scheme == "https":
+    if request.url.scheme == "https" or getattr(request.app.state, "admin_public_origin", None):
         return True
-    return request.url.hostname not in ("localhost", "127.0.0.1", "::1", "testserver")
+    return request.url.hostname not in LOCAL_ADMIN_HOSTS

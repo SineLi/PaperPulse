@@ -99,9 +99,16 @@ location / {
 }
 ```
 
-将 `FORWARDED_ALLOW_IPS` 设为 Uvicorn 实际看到的可信代理 IP 或专用网段。容器内看到的
-宿主机地址可能是 Docker 网关。用浏览器确认登录 Cookie 带 `Secure`，并在 HTTPS 下完成
+代理使用独占入口时，将 `FORWARDED_ALLOW_IPS` 设为 Uvicorn 实际看到的可信代理 IP 或专用网段。
+用浏览器确认登录 Cookie 带 `Secure`，并在 HTTPS 下完成
 登录和同源保存。新安装使用 `/setup`，可通过服务器日志读取安装码，完成后该路径返回 404。
+
+当普通 API 与 TLS 代理共用后端端口，且应用收到的 TCP 来源无法区分代理和直连时，
+在后端环境文件设置 `ADMIN_PUBLIC_ORIGIN=https://api.example.com`，按实际域名和端口填写。
+面板使用同站路径加载样式和脚本。管理 Cookie 的请求校验使用该 HTTPS 来源，
+并要求公网写请求带同源 `Origin`。保留 Uvicorn 的默认代理信任范围，避免信任共享的 Docker 网关。
+Nginx 或其他边缘代理继续负责终止 TLS 和保留原 Host。配置后，基于 Cookie 的管理登录使用
+指定的 HTTPS 域名，普通 API 和 Bearer 管理 API 继续使用已有地址。
 
 启用 `ADMIN_PANEL_ENABLED=1` 后，按下列顺序为 `ADMIN_WRITE_MODULES` 累加模块。修改启动配置后
 执行 `docker compose up -d --no-deps --force-recreate backend`。每次放开一个模块后，

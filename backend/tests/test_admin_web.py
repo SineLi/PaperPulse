@@ -46,6 +46,44 @@ class AdminWebTests(AdminDatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()["csrf_token"]
 
+    def test_public_management_origin_with_http_upstream(self):
+        origin = "https://admin.example.com"
+        with patch.dict("os.environ", {"ADMIN_PUBLIC_ORIGIN": origin}):
+            app = create_admin_app()
+
+        async def proxy(scope, receive, send):
+            # 浏览器使用 HTTPS，面板应用只看见反代发来的 HTTP。
+            await app({**scope, "scheme": "http"}, receive, send)
+
+        with TestClient(proxy, base_url=origin) as client:
+            page = client.get("/admin/login")
+            self.assertIn('href="/admin/static/admin.css"', page.text)
+            self.assertIn('src="/admin/static/login.js"', page.text)
+            direct = client.get("/admin/login", headers={"Host": "direct.example:8000"}, follow_redirects=False)
+            self.assertEqual(direct.status_code, 303)
+            self.assertEqual(direct.headers["location"], origin + "/admin/login")
+            public = client.get("/admin/login", headers={"Origin": "https://other.example"}, follow_redirects=False)
+            self.assertEqual(public.status_code, 200)
+            self.assertEqual(client.get("/admin/session/csrf", headers={"Host": "direct.example:8000"}).status_code, 403)
+            self.assertEqual(client.get("/admin/session/csrf", headers={"Host": "127.0.0.1:8000"}).status_code, 403)
+            self.assertEqual(client.get("/admin/session/csrf", headers={"Host": "admin.example.com/path"}).status_code, 403)
+            self.assertEqual(client.get("/admin/session/csrf", headers={"Origin": "http://admin.example.com"}).status_code, 403)
+            csrf_response = client.get("/admin/session/csrf", headers={"Origin": origin})
+            self.assertIn("Secure", csrf_response.headers["set-cookie"])
+            payload = {"username": "admin", "password": "test-password", "csrf_token": csrf_response.json()["csrf_token"]}
+            self.assertEqual(client.post("/admin/session/login", json=payload).status_code, 403)
+            login = client.post("/admin/session/login", json=payload, headers={"Origin": origin})
+            self.assertEqual(login.status_code, 200)
+            self.assertEqual(client.get("/admin/api/me").status_code, 200)
+            dashboard = client.get("/admin")
+            self.assertIn('src="/admin/static/production.js?', dashboard.text)
+            with patch("app.core.admin_dependency.get_current_token_payload", return_value={"sub": "1"}):
+                response = client.get("/admin/api/me", headers={"Host": "direct.example:8000", "Authorization": "Bearer admin"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(client.post("/admin/session/logout", headers={"Origin": origin}).status_code, 403)
+            headers = {"Origin": origin, "X-Admin-CSRF": login.json()["csrf_token"]}
+            self.assertEqual(client.post("/admin/session/logout", headers=headers).status_code, 200)
+
     def test_rollout_filters_writes_and_keeps_login_and_queries(self):
         self.client.app.state.admin_write_modules = frozenset()
         csrf = self.login()

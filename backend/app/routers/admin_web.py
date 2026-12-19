@@ -9,6 +9,7 @@ from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from app.core.admin_dependency import get_admin_cookie_session, load_admin_identity
@@ -16,6 +17,7 @@ from services.admin_service import AdminService
 from services.admin_operations import AdminOperationsService
 from services.admin_users import AdminUserService
 from services.admin_cache import AdminCacheService
+from services.admin_session import public_host_matches
 from services.admin_status import overview_status
 from services.runtime_settings import RuntimeSettingsService
 from services.environment_inventory import ENVIRONMENT_INVENTORY
@@ -175,6 +177,10 @@ def pagination(path: str, filters: dict, page: int, total: int) -> dict:
 
 @router.get("/login")
 def login_page(request: Request):
+    public_origin = getattr(request.app.state, "admin_public_origin", None)
+    if public_origin and not public_host_matches(request, public_origin):
+        return RedirectResponse(public_origin + "/admin/login", status_code=303,
+                                headers={"Cache-Control": "no-store"})
     return templates.TemplateResponse(request=request, name="login.html", context={},
                                       headers={"Cache-Control": "no-store"})
 
